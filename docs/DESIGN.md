@@ -336,3 +336,21 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 61. Future build idea logged 23 Dec 2026, log only, no build authorised: new Box App that can load WideSky Sound Module and a few other Sound Modules in a chain. Scope, module list, chain order, storage, editor and naming undecided.
 62. Next build scope decision 23 Dec 2026 Option A: next build fixes both hardware faults only, with hardware proof of audible reverb and preset double-click behaviour. Web editor USB/Bluetooth proof excluded from next build by owner choice. No build authorised until literal go-ahead naming builder and exact build action.
 
+
+
+## Editor rebuild status, 2026-12-23
+
+- Hardware sound working and hardware navigation working were reported after second App fix.
+- Full editor rebuild uses React, Vite, TypeScript, and Zustand.
+- Editor interface mimics pedal face with knobs for every setting and no sliders.
+- Preset management UI sits in preset column, twelve preset buttons removed, A/B/C buttons removed.
+- Connection controls sit above preset UI in same column, log sits below preset column, each log entry starts on own line.
+- Knob interaction uses vertical drag, mouse wheel, and touchscreen drag, with no reset and value label under knob.
+- Bluetooth pacing uses 10 millisecond chunk gap, 30 millisecond live-send throttle, latest value only, and one command queue.
+- One device selector is used, with same-device input/output port guard and WideSky reply check before Connected.
+- Editor rebuild replaced `editor/` folder on branch `fix/widesky-faults-1-2`; `editor-mockup/` remains reference only.
+- Editor Pages link is https://cosmo-k-444.github.io/wide-sky-resona/ from `gh-pages` branch.
+- Blank-screen Pages fault came from absolute `/assets/...` paths under project path; Vite base `./` fixed asset loading to `./assets/...`.
+- Next-build note: once connected to Resona and guard verified, auto Read All runs without Read All button; Read All button is removed in next build.
+- Auto Read All keeps proven pacing: `GET_INFO`, `READ_LIVE`, then sequential `READ_ONE` presets 0-11 with 150 millisecond pause between presets.
+- Hardware proof still needed for USB, Bluetooth stability, rapid knob changes, preset save/readback, two-Resona ambiguous pairing stop, touchscreen drag, backup round trip, MIDI channel write/readback, and Freeze/Infinite/Reverb readback.
