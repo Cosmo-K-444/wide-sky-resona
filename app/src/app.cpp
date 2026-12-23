@@ -126,6 +126,7 @@ struct AppState {
     int32_t       last_push_rc;
     uint8_t       in_lvl, out_lvl, cpu_pct, dsp_load_pct;
     uint8_t       lim_gr_pct;
+    uint8_t       lim_raw_frac; /* Item 8 diagnostic: raw fractional tag 0..90 from WS_P_STATE */
     uint32_t      idle_ms;
     uint32_t      viz_t_ms;
     uint32_t      viz_accum_ms;
@@ -400,6 +401,7 @@ void refresh_meters_and_load(AppState *s)
             float whole = (float)((uint32_t)ws_clampf(pv, 0.0f, WS_STATE_PACKED_MAX));
             float frac = pv - whole;
             if (frac < 0.0f) frac = 0.0f;
+            s->lim_raw_frac = (uint8_t)(frac * 100.0f + 0.5f);
             float gr = frac / 0.90f;
             if (gr > 1.0f) gr = 1.0f;
             gr_m = (uint8_t)(gr * 100.0f + 0.5f);
@@ -1328,8 +1330,9 @@ void draw_screen(AppState *s)
         ui->text(ui->ctx, 10, 86, 1, kColText, line);
         uint8_t lon = 1u, lc = 95u, lk = 70u;
         get_live_limiter(s, &lon, &lc, &lk);
-        if (lon) P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:%u%%",
-                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl, (unsigned)s->lim_gr_pct);
+        if (lon) P->format(line, sizeof(line), "Load: %u%% In:%u Out:%u L:%u%% f:%u",
+                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl,
+                           (unsigned)s->lim_gr_pct, (unsigned)s->lim_raw_frac);
         else     P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
                            (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
         ui->text(ui->ctx, 10, 104, 1, kColMuted, line);

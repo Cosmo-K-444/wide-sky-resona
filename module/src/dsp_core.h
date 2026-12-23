@@ -140,11 +140,27 @@ static inline float ws_soft_bound_wet(float x, uint32_t *hit_count)
 /* Wet-path soft-knee limiter (Item 10: applied post-trim with proportional knee).
  * Knee (0..1) is relative to ceiling so low ceiling (e.g. 50%) + 70% knee stays soft
  * (knee starts at 0.35, asymptotically limits to 0.50) instead of collapsing to hard clip. */
-static inline float ws_wet_limiter(float x, int enabled, float ceiling, float knee_frac,
+/* Convert UI Ceiling 0.50..1.00 (50..100%) to linear gain via dB scale:
+ * 50% -> -12.0 dBFS (0.2512), 75% -> -6.0 dBFS (0.5012), 95% -> -1.2 dBFS (0.8710), 100% -> 0 dBFS (1.0). */
+static inline float ws_lim_ceil_db_to_lin(float ceil_frac)
+{
+    float pct = ws_clampf(ceil_frac, 0.50f, 1.00f) * 100.0f;
+    float db = (pct - 100.0f) * 0.24f;
+    return resona_exp2f(db * 0.166096405f);
+}
+
+static inline float ws_smoothstep(float t)
+{
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static inline float ws_wet_limiter(float x, int enabled, float ceiling_lin, float knee_frac,
                                    uint32_t *lim_hits, uint32_t *over95_hits, float *gr_out)
 {
     float ax = x < 0.0f ? -x : x;
-    float c = ws_clampf(ceiling, 0.50f, 1.00f);
+    float c = ws_clampf(ceiling_lin, 0.20f, 1.00f);
     float kp = ws_clampf(knee_frac, 0.0f, 1.0f);
     if (ax > WS_LIMITER_CEILING && over95_hits) (*over95_hits)++;
     if (!enabled) return x;
@@ -188,7 +204,8 @@ struct DspState {
     uint32_t target_machine;
     uint32_t packed_state;
     int      limiter_enabled; /* Guard 1: default OFF (0), Ceiling 95%, Knee 70% */
-    float    lim_ceiling;
+    float    lim_ceiling;     /* Raw ceiling frac 0.50..1.00 (50..100%) */
+    float    lim_ceiling_lin; /* dB-scaled linear threshold (50% = -12 dBFS = 0.2512) */
     float    lim_knee;        /* Proportional knee fraction 0..1 relative to ceiling */
     float    lim_gr;          /* Peak/slow-release (~350 ms) wet GR 0..1 for Hit meter */
     float    lim_gr_decay;    /* Per-sample meter release coeff (~350 ms time constant) */
@@ -221,6 +238,9 @@ struct DspState {
     uint32_t tail_len;
     float    tail_lp;
     uint8_t  tail_active;
+    float    last_wet;       /* Exact previous wet sample for zero-click rapid re-switches */
+    float    switch_bridge;  /* Residual C0 bridge offset when switching while tail_active=1 */
+    float    switch_env;     /* 1.0 -> 0.0 over ~25 ms to taper switch_bridge smoothly */
     /* Items 6 & 7: smooth 2-pole bell envelope (zero sawtooth cliff!) */
     float    bell_env1;
     float    bell_env2;
@@ -361,6 +381,7 @@ static inline void dsp_clear_buffers(DspState &s)
         for (uint32_t i = 0; i < kHistSamples; ++i) s.hist[i] = 0.0f;
     }
     s.hist_write = 0u; s.tail_read = 0u; s.tail_pos = 0u; s.tail_lp = 0.0f; s.tail_active = 0u;
+    s.last_wet = 0.0f; s.switch_bridge = 0.0f; s.switch_env = 0.0f;
     dsp_reset_scalars_only(s);
     s.pd_write = 0u;
     s.lfo_phase = 0.0f; s.lfo2_phase = 0.0f;
@@ -485,6 +506,7 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
 
     s.limiter_enabled = (int)WS_LIM_DEFAULT_ON; /* Guard 1: default OFF */
     s.lim_ceiling = (float)WS_LIM_DEFAULT_CEIL * 0.01f;
+    s.lim_ceiling_lin = ws_lim_ceil_db_to_lin(s.lim_ceiling);
     s.lim_knee = (float)WS_LIM_DEFAULT_KNEE * 0.01f;
     s.lim_gr = 0.0f;
     s.lim_gr_decay = resona_expf(-1.0f / (0.350f * s.sample_rate)); /* ~350 ms Hit meter release */
@@ -577,11 +599,30 @@ static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
                 s.params[WS_P_CTRL1 + c] = s.ctrl[c];
             }
             if (s.hist && !s.tank_silent && (s.packed_state & WS_STATE_REVERB_ON)) {
-                /* Item 5 Option A: preserve last ~341 ms of old wet tail & fade smoothly under new type */
+                /* Item 5: Dynamic tail length capped strictly <= kHistSamples - 64 so tail_read
+                 * NEVER jumps across hist_write seam. Seed tail_lp from exact last wet sample
+                 * and bridge any unrecorded delta (rapid re-switch while tail_active=1) so EVERY
+                 * switch boundary is mathematically C0 click-free. */
+                float tail_s = s.params[WS_P_DECAY] * 0.001f + s.params[WS_P_PREDELAY] * 0.00025f;
+                float dur_s = ws_clampf(0.35f + 0.25f * tail_s, 0.35f, 2.50f);
+                uint32_t max_safe = kHistSamples - 64u;
+                uint32_t req = (uint32_t)(dur_s * s.sample_rate);
+                s.tail_len = req > max_safe ? max_safe : req;
+                float tail_start = 0.0f;
+                if (!s.tail_active) {
+                    s.tail_read = (s.hist_write + kHistSamples - 1u) & kHistMask;
+                    s.tail_lp = s.hist[s.tail_read];
+                    tail_start = s.tail_lp;
+                } else {
+                    tail_start = s.tail_lp;
+                }
                 s.tail_active = 1u;
-                s.tail_read = (s.hist_write + kHistSamples - 1u) & kHistMask;
                 s.tail_pos = 0u;
-                s.tail_lp = 0.0f;
+                s.switch_bridge = s.last_wet - tail_start;
+                s.switch_env = 1.0f;
+            } else {
+                s.switch_bridge = s.last_wet;
+                s.switch_env = (s.switch_bridge != 0.0f) ? 1.0f : 0.0f;
             }
             s.fading = 1;
             s.fade_pos = 0u;
@@ -624,25 +665,40 @@ static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
         int next_on   = (s3 & WS_STATE_REVERB_ON) ? 1 : 0;
         int prev_hold = (prev_s3 & (WS_STATE_FREEZE | WS_STATE_INFINITE)) ? 1 : 0;
         int next_hold = (s3 & (WS_STATE_FREEZE | WS_STATE_INFINITE)) ? 1 : 0;
+        /* Dynamic tail length in seconds (decay + 25% pre-delay) for Items 9 & 17 */
+        float tail_s = ws_clampf(s.params[WS_P_DECAY], 50.0f, 50000.0f) * 0.001f +
+                       ws_clampf(s.params[WS_P_PREDELAY], 0.0f, WS_PREDELAY_MAX_MS) * 0.00025f;
         if (prev_on && !next_on) {
-            /* Item 9: Reverb OFF clears Freeze & Infinite and fades over ~800 ms perceptual curve */
+            /* Item 9: Reverb OFF clears Freeze & Infinite and fades dynamically by tail length */
+            s.s_freeze = 0.0f;
+            s.s_infinite = 0.0f;
             if (!s.tank_silent) {
-                s.hold_fade_step = 1.0f / (0.800f * s.sample_rate);
-                s.hold_releasing = 1u;
-            }
-        } else if (prev_hold && !next_hold && next_on) {
-            /* Item 17: Infinite OFF ~1000 ms smooth perceptual fade; Freeze OFF ~600 ms */
-            if (!s.tank_silent) {
-                float fade_s = (prev_s3 & WS_STATE_INFINITE) ? 1.000f : 0.600f;
+                float fade_s = ws_clampf(0.25f + 0.35f * tail_s, 0.35f, 3.50f);
                 s.hold_fade_step = 1.0f / (fade_s * s.sample_rate);
                 s.hold_releasing = 1u;
             }
+        } else if (prev_hold && !next_hold && next_on) {
+            /* Items 9 & 17: Dynamic smooth fade for Infinite OFF and Freeze OFF */
+            if (!s.tank_silent) {
+                float fade_s = (prev_s3 & WS_STATE_INFINITE)
+                    ? ws_clampf(0.35f + 0.45f * tail_s, 0.45f, 4.50f)
+                    : ws_clampf(0.30f + 0.30f * tail_s, 0.40f, 3.00f);
+                s.hold_fade_step = 1.0f / (fade_s * s.sample_rate);
+                s.hold_releasing = 1u;
+            }
+        } else if (prev_hold && next_hold && next_on && prev_s3 != s3) {
+            /* Item 13: Clean handoff between Infinite <-> Freeze so indicator & DSP match immediately */
+            s.hold_releasing = 0u;
+            s.hold_fade = 1.0f;
+            s.s_freeze   = (s3 & WS_STATE_FREEZE)   ? 1.0f : 0.0f;
+            s.s_infinite = (s3 & WS_STATE_INFINITE) ? 1.0f : 0.0f;
         } else if (!prev_on && next_on && !s.hold_releasing) {
             s.hold_fade = 1.0f;
         }
         if (raw >= 8u) {
             s.limiter_enabled = (int)lon;
             s.lim_ceiling = (float)lc * 0.01f;
+            s.lim_ceiling_lin = ws_lim_ceil_db_to_lin(s.lim_ceiling);
             s.lim_knee = (float)lk * 0.01f;
             if (!s.limiter_enabled) s.lim_gr = 0.0f;
         } else {
@@ -752,15 +808,16 @@ static inline float proc_room(DspState &s, float x_in)
     float mod_ms = kWsMachines[WS_M_ROOM].mod_depth_ms * (s.s_mod * 0.01f);
     float mod_smp = mod_ms * 0.001f * s.sample_rate;
 
-    /* 8 parallel Freeverb combs */
+    /* 8 parallel Freeverb combs (Item 4: hoisted damp coeff) */
+    float r_alpha = 1.0f - ws_clampf(s.s_damp * 0.45f, WS_DAMP_MIN, WS_DAMP_MAX) * 0.90f;
     float *base = s.arena;
     float sum = 0.0f;
     for (int i = 0; i < 8; ++i) {
         uint32_t max_len = kRoomComb[i] + 64u;
         float rd = (float)kRoomComb[i] * sz + mod_smp * s.lfo_cos_blk[i];
         float y = ws_read_frac(base, max_len, (float)s.line_idx[i] - rd);
-        float d = damp_lp(s.lp[i], y, s.s_damp * 0.45f); /* Room stays relatively flat/open (§8.10) */
-        base[s.line_idx[i]] = flush_denorm(ws_clampf(diff * 0.30f + d * line_fb(s, i), -6.0f, 6.0f));
+        s.lp[i] = flush_denorm(s.lp[i] + r_alpha * (y - s.lp[i]));
+        base[s.line_idx[i]] = flush_denorm(ws_clampf(diff * 0.30f + s.lp[i] * line_fb(s, i), -6.0f, 6.0f));
         if (++s.line_idx[i] >= max_len) s.line_idx[i] = 0u;
         base += max_len;
         sum += y;
@@ -792,13 +849,15 @@ static inline float proc_hall(DspState &s, float x_in)
     float sz = 0.99f + 0.01f * (s.ctrl[1] * 0.01f);
     float mod_smp = kWsMachines[WS_M_HALL].mod_depth_ms * (s.s_mod * 0.01f) * 0.001f * s.sample_rate;
 
-    /* 8-line Hadamard FDN */
+    /* 8-line Hadamard FDN (Item 4: hoisted damp coeff) */
+    float h_alpha = 1.0f - ws_clampf(s.s_damp * 0.80f, WS_DAMP_MIN, WS_DAMP_MAX) * 0.90f;
     float v[8];
     float *base = s.arena;
     for (int i = 0; i < 8; ++i) {
         float rd = (float)kHallLen[i] * sz + mod_smp * s.lfo_cos_blk[i];
-        v[i] = ws_read_frac(base + i * kHallStride, kHallStride, (float)s.line_idx[i] - rd);
-        v[i] = damp_lp(s.lp[i], v[i], s.s_damp * 0.80f) * line_fb(s, i);
+        float r = ws_read_frac(base + i * kHallStride, kHallStride, (float)s.line_idx[i] - rd);
+        s.lp[i] = flush_denorm(s.lp[i] + h_alpha * (r - s.lp[i]));
+        v[i] = s.lp[i] * line_fb(s, i);
     }
     float out_sum = (v[0] - v[1] + v[2] - v[3] + v[4] - v[5] + v[6] - v[7]) * 0.45f;
     hadamard8(v);
@@ -926,12 +985,14 @@ static inline float proc_fdn6(DspState &s, float x_in, const uint32_t lens[6], f
     float mod_smp = mod_ms * 0.001f * s.sample_rate;
     static constexpr uint32_t kStride = 3200u;
 
+    float f_alpha = 1.0f - ws_clampf(s.s_damp * damp_scale, WS_DAMP_MIN, WS_DAMP_MAX) * 0.90f;
     float v[6];
     float *base = s.arena;
     for (int i = 0; i < 6; ++i) {
         float rd = (float)lens[i] + mod_smp * s.lfo_cos_blk[i];
-        v[i] = ws_read_frac(base + i * kStride, kStride, (float)s.line_idx[i] - rd);
-        v[i] = damp_lp(s.lp[i], v[i], ws_clampf(s.s_damp * damp_scale, WS_DAMP_MIN, WS_DAMP_MAX)) * line_fb(s, i);
+        float r = ws_read_frac(base + i * kStride, kStride, (float)s.line_idx[i] - rd);
+        s.lp[i] = flush_denorm(s.lp[i] + f_alpha * (r - s.lp[i]));
+        v[i] = s.lp[i] * line_fb(s, i);
     }
     float out_sum = (v[0] - v[1] + v[2] - v[3] + v[4] - v[5]) * 0.45f * body_scale;
     householder6(v);
@@ -1018,12 +1079,14 @@ static inline float proc_cloud(DspState &s, float x_in)
                     (s.s_mod * 0.01f) * 0.001f * s.sample_rate;
     if (mod_smp > 160.0f) mod_smp = 160.0f;
 
+    float c_alpha = 1.0f - ws_clampf(s.s_damp * 0.85f, WS_DAMP_MIN, WS_DAMP_MAX) * 0.90f;
     float v[8];
     float *base = s.arena;
     for (int i = 0; i < 8; ++i) {
         float rd = (float)kCloudLen[i] + mod_smp * s.lfo_cos_blk[i];
-        v[i] = ws_read_frac(base + i * kCloudStride, kCloudStride, (float)s.line_idx[i] - rd);
-        v[i] = damp_lp(s.lp[i], v[i], s.s_damp * 0.85f) * line_fb(s, i);
+        float r = ws_read_frac(base + i * kCloudStride, kCloudStride, (float)s.line_idx[i] - rd);
+        s.lp[i] = flush_denorm(s.lp[i] + c_alpha * (r - s.lp[i]));
+        v[i] = s.lp[i] * line_fb(s, i);
     }
     float out_sum = (v[0] - v[1] + v[2] - v[3] + v[4] - v[5] + v[6] - v[7]) * 0.42f;
     hadamard8(v);
@@ -1291,12 +1354,18 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
                 s.tail_read = (s.tail_read + kHistSamples - 1u) & kHistMask;
                 s.tail_lp = flush_denorm(s.tail_lp + 0.18f * (raw_t - s.tail_lp));
                 float u = 1.0f - ((float)s.tail_pos / (float)(s.tail_len > 0u ? s.tail_len : 1u));
-                if (u < 0.0f) u = 0.0f;
-                old_t = s.tail_lp * u * u;
+                old_t = s.tail_lp * ws_smoothstep(u);
                 if (++s.tail_pos >= s.tail_len) s.tail_active = 0u;
             }
+            if (s.switch_env > 0.0f) {
+                old_t += s.switch_bridge * ws_smoothstep(s.switch_env);
+                s.switch_env -= 1.0f / (0.025f * s.sample_rate);
+                if (s.switch_env < 0.0f) { s.switch_env = 0.0f; s.switch_bridge = 0.0f; }
+            }
+            s.last_wet = flush_denorm(old_t);
             float dry_g = 1.0f, wet_g = 0.0f;
             ws_mix_gains(s.s_mix, 1.0f, &dry_g, &wet_g);
+            wet_g *= s.s_reverb_on;
             float dry_eff = dry_g + (1.0f - s.s_reverb_on) * (1.0f - dry_g);
             s.lim_gr *= s.lim_gr_decay;
             s.lfo_phase += lfo_inc;
@@ -1339,11 +1408,11 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
         s.s_freeze       += (t_freeze            - s.s_freeze)       * s.c_hold;
         s.s_infinite     += (t_inf               - s.s_infinite)     * s.c_hold;
 
-        /* Pre-delay write (Freeze or active hold release mutes new input entering wet path) */
+        /* Pre-delay (Item 4: skip PSRAM write when pre-delay is 0 ms and settled). */
         float feed_gate = s.hold_releasing ? 0.0f : (1.0f - s.s_freeze);
         float wet_feed = dry * feed_gate;
         float pd_out = wet_feed;
-        if (s.predelay_buf) {
+        if (s.predelay_buf && (s.s_predelay_smp >= 1.0f || target_pd_smp >= 1.0f)) {
             s.predelay_buf[s.pd_write] = flush_denorm(wet_feed);
             float pd_rd = (float)s.pd_write - s.s_predelay_smp;
             pd_out = s.s_predelay_smp < 1.0f
@@ -1375,10 +1444,10 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
         s.lfo_phase += lfo_inc;
         if (s.lfo_phase >= 1.0f) s.lfo_phase -= 1.0f;
 
-        /* Guard 6: 50 ms wet fade-in on machine switch */
+        /* Guard 6: 50 ms smoothstep wet fade-in on machine switch */
         if (s.fading) {
             float g = (float)s.fade_pos / (float)(s.fade_len > 0u ? s.fade_len : 1u);
-            wet *= g;
+            wet *= ws_smoothstep(g);
             if (++s.fade_pos >= s.fade_len) s.fading = 0;
         }
 
@@ -1403,7 +1472,7 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
                 }
                 return;
             }
-            env_wet = s.hold_fade * s.hold_fade; /* perceptual quadratic curve */
+            env_wet = ws_smoothstep(s.hold_fade); /* smooth zero-slope dynamic curve (Items 9 & 17) */
         }
 
         /* Items 3 & 8: Apply calibrated wet trim FIRST so limiter operates in true ±1.0 units across all 12 machines */
@@ -1417,10 +1486,10 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
 
         /* Dynamic wet-path limiter (default OFF 95%/70%; ~350 ms readable GR release) */
         s.lim_gr *= s.lim_gr_decay;
-        wet = ws_wet_limiter(wet, s.limiter_enabled, s.lim_ceiling, s.lim_knee,
+        wet = ws_wet_limiter(wet, s.limiter_enabled, s.lim_ceiling_lin, s.lim_knee,
                              &s.limiter_hits, &s.clip_over_95_hits, &s.lim_gr);
 
-        /* Item 5 Option A: record wet history (when not playing back old tail) & blend old tail */
+        /* Item 5: record wet history & blend click-free tail (seeded from last wet sample + smoothstep fade-out) */
         if (s.hist && !s.tail_active) {
             s.hist[s.hist_write] = flush_denorm(wet);
             s.hist_write = (s.hist_write + 1u) & kHistMask;
@@ -1429,10 +1498,15 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
             s.tail_read = (s.tail_read + kHistSamples - 1u) & kHistMask;
             s.tail_lp = flush_denorm(s.tail_lp + 0.18f * (raw_t - s.tail_lp));
             float u = 1.0f - ((float)s.tail_pos / (float)(s.tail_len > 0u ? s.tail_len : 1u));
-            if (u < 0.0f) u = 0.0f;
-            wet += s.tail_lp * u * u;
+            wet += s.tail_lp * ws_smoothstep(u);
             if (++s.tail_pos >= s.tail_len) s.tail_active = 0u;
         }
+        if (s.switch_env > 0.0f) {
+            wet += s.switch_bridge * ws_smoothstep(s.switch_env);
+            s.switch_env -= 1.0f / (0.025f * s.sample_rate);
+            if (s.switch_env < 0.0f) { s.switch_env = 0.0f; s.switch_bridge = 0.0f; }
+        }
+        s.last_wet = flush_denorm(wet);
 
         /* Truthful post-limiter peak tracking */
         float aw = wet < 0.0f ? -wet : wet;
@@ -1442,9 +1516,10 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
         float dry_g = 1.0f, wet_g = 0.0f;
         ws_mix_gains(s.s_mix, 1.0f, &dry_g, &wet_g);
         if (!s.hold_releasing) wet_g *= s.s_reverb_on;
-        /* When Reverb OFF (or releasing Reverb OFF), keep/fade dry to unity 1.0 */
+        /* Item 13: Freeze ON keeps dry signal at unity (1.0) even when Mix > 75% (e.g. Mix 100%)! */
         float dry_rev_blend = (t_on < 0.5f && s.hold_releasing) ? (1.0f - env_wet) : (1.0f - s.s_reverb_on);
-        float dry_eff = dry_g + dry_rev_blend * (1.0f - dry_g);
+        float dry_force_unity = (s.s_freeze > dry_rev_blend) ? s.s_freeze : dry_rev_blend;
+        float dry_eff = dry_g + dry_force_unity * (1.0f - dry_g);
 
         out[i] = flush_denorm(dry * dry_eff + wet * wet_g);
     }

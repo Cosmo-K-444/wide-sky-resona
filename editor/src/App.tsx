@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { CTRL_TOOLTIPS } from './tooltips'
 
 type Ctrl = [string, number, number, number, string]
 type Machine = {
@@ -447,13 +448,14 @@ async function writePreset(slot: number, rec: Preset, cmd = CMD.WRITE_ONE) {
 const validName = (s: string) => s.length <= 16 && /^[A-Za-z0-9 _\-+]*$/.test(s)
 
 /* Authoritative local-drag Knob — ZERO stutter from in-flight readbacks! */
-function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, dimmed = false, choices, onChange, onCommit }: {
+function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, dimmed = false, tooltip, choices, onChange, onCommit }: {
   dragKey: string; label: string; value: number; min: number; max: number; unit: string
-  step?: number; small?: boolean; dimmed?: boolean; choices?: { v: number; t: string }[]
+  step?: number; small?: boolean; dimmed?: boolean; tooltip?: string; choices?: { v: number; t: string }[]
   onChange: (v: number) => void; onCommit?: (v: number) => void
 }) {
   const start = useRef<{ y: number; n: number; step: number } | null>(null)
   const latestRef = useRef<number>(value)
+  const wheelRef = useRef<{ acc: number; lastTs: number; lastStepTs: number }>({ acc: 0, lastTs: 0, lastStepTs: 0 })
   const [dragVal, setDragVal] = useState<number | null>(null)
   const displayVal = dragVal !== null ? dragVal : value
 
@@ -467,7 +469,7 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
   }
 
   return (
-    <div className={`knobWrap${small ? ' small' : ''}${dimmed ? ' dim' : ''}`}>
+    <div className={`knobWrap${small ? ' small' : ''}${dimmed ? ' dim' : ''}`} title={tooltip}>
       <div
         className="knob"
         style={{ transform: `rotate(${-135 + norm * 270}deg)` }}
@@ -507,11 +509,21 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
         onWheel={(e) => {
           e.preventDefault()
           if (choices && choices.length > 0) {
-            const dir = e.deltaY < 0 ? 1 : -1
+            /* Items 11 & 12: 1 deliberate wheel notch = exact 1 step, no skipping, no wrap-around. */
+            const now = Date.now()
+            const w = wheelRef.current
+            const rawDy = e.deltaMode === 1 ? e.deltaY * 40 : (e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY)
+            if (now - w.lastTs > 250 || (w.acc !== 0 && Math.sign(rawDy) !== Math.sign(w.acc))) w.acc = 0
+            w.lastTs = now
+            w.acc += rawDy
+            if (Math.abs(w.acc) < 80 || now - w.lastStepTs < 90) return
+            const dir = w.acc < 0 ? 1 : -1
+            w.acc = 0
+            w.lastStepTs = now
             const nextIdx = clamp(idx + dir, 0, choices.length - 1)
             const nv = choices[nextIdx].v
             if (nv !== displayVal) {
-              settleUntil.set(dragKey, Date.now() + (bleChar ? 1500 : 600))
+              settleUntil.set(dragKey, now + (bleChar ? 1500 : 600))
               onChange(nv)
               if (onCommit) onCommit(nv)
             }
@@ -789,7 +801,7 @@ export default function App() {
               : c[4] === 'nl' ? ['Gated', 'Reverse', 'Swell'].map((t, v) => ({ v, t }))
               : c[4] === 'int' ? [2, 3, 4].map((v) => ({ v, t: `${v} heads` }))
               : undefined
-            return <Knob key={`${m}_${c[0]}`} dragKey={`p_${6 + i}`} label={c[0]} value={st.live.ctrls[m * 5 + i]} min={c[1]} max={c[2]} unit={c[4]} choices={choices} onChange={(v) => setCtrl(i, v, false)} onCommit={(v) => setCtrl(i, v, true)} />
+            return <Knob key={`${m}_${c[0]}`} dragKey={`p_${6 + i}`} label={c[0]} value={st.live.ctrls[m * 5 + i]} min={c[1]} max={c[2]} unit={c[4]} tooltip={CTRL_TOOLTIPS[m]?.[i]} choices={choices} onChange={(v) => setCtrl(i, v, false)} onCommit={(v) => setCtrl(i, v, true)} />
           })}
         </div>
         <div className="footRow">
