@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>WideSky particle visualizer example</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#05070d}.screen{width:320px;height:172px;margin:0 auto;position:relative;overflow:hidden;background:radial-gradient(circle at 50% 50%,#132033 0,#05070d 72%);border-radius:8px}.dot{position:absolute;border-radius:50%;background:#7dd3fc;opacity:.55}.orange{background:#fb923c}.white{background:#e5edf7}.label{position:absolute;left:10px;bottom:8px;color:#cbd5e1;font:700 11px Inter,system-ui,sans-serif;letter-spacing:.12em}</style>
+</head>
+<body>
+<div class="screen" id="s"><div class="label">WIDESKY CLOUD DECAY LONG</div></div>
+<script>
+const s=document.getElementById('s');const pts=[];
+for(let i=0;i<520;i++){const d=document.createElement('div');d.className='dot '+(i%17==0?'orange':i%7==0?'white':'');const size=1+Math.random()*2.4;d.style.width=d.style.height=size+'px';const x=4+Math.random()*312;const spread=(Math.random()+Math.random()+Math.random()-1.5)*20;const y=86+spread;s.appendChild(d);pts.push({d,x,y,spread,phase:Math.random()*6.28,drift:Math.random()*6.28})}
+function frame(t){const cycle=(t%5200)/5200;const hit=cycle<.82?Math.sin(cycle/.82*Math.PI):0;const travel=2+hit*16;const away=1+hit*2.4;for(const p of pts){const slowX=Math.sin(t/2200+p.drift)*travel;const slowY=Math.cos(t/2800+p.phase)*(travel*.5);const vibX=hit*Math.sin(t/26+p.phase*9)*7;const vibY=hit*Math.cos(t/22+p.phase*11)*8;const y=86+p.spread*away;p.d.style.left=p.x+'px';p.d.style.top=y+'px';p.d.style.transform=`translate(${slowX+vibX}px,${slowY+vibY}px) scale(${1+hit*.9})`;p.d.style.opacity=.45+hit*.55}requestAnimationFrame(frame)}
+requestAnimationFrame(frame)
+</script>
+</body>
+</html>
