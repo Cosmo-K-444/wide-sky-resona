@@ -67,17 +67,19 @@ struct State {
 
 void mod_init(void *ptr, const resona_host *host)
 {
+    if (!ptr) return;
     State *st = static_cast<State *>(ptr);
     st->inbox = {};
-    const resona_buffer *b_pd    = resona_buffer_find(host->memory, kBufPreDelayId);
-    const resona_buffer *b_arena = resona_buffer_find(host->memory, kBufArenaId);
-    const resona_buffer *b_aux   = resona_buffer_find(host->memory, kBufAuxId);
+    const resona_buffer *b_pd    = (host && host->memory) ? resona_buffer_find(host->memory, kBufPreDelayId) : nullptr;
+    const resona_buffer *b_arena = (host && host->memory) ? resona_buffer_find(host->memory, kBufArenaId)    : nullptr;
+    const resona_buffer *b_aux   = (host && host->memory) ? resona_buffer_find(host->memory, kBufAuxId)      : nullptr;
 
-    float *pd    = (b_pd    && b_pd->bytes    >= kMemRequests[0].bytes) ? static_cast<float *>(b_pd->data)    : nullptr;
-    float *arena = (b_arena && b_arena->bytes >= kMemRequests[1].bytes) ? static_cast<float *>(b_arena->data) : nullptr;
-    float *aux   = (b_aux   && b_aux->bytes   >= kMemRequests[2].bytes) ? static_cast<float *>(b_aux->data)   : nullptr;
+    float *pd    = (b_pd    && b_pd->data    && b_pd->bytes    >= kMemRequests[0].bytes) ? static_cast<float *>(b_pd->data)    : nullptr;
+    float *arena = (b_arena && b_arena->data && b_arena->bytes >= kMemRequests[1].bytes) ? static_cast<float *>(b_arena->data) : nullptr;
+    float *aux   = (b_aux   && b_aux->data   && b_aux->bytes   >= kMemRequests[2].bytes) ? static_cast<float *>(b_aux->data)   : nullptr;
 
-    widesky::dsp_init(st->dsp, (float)host->sample_rate, pd, arena, aux);
+    float sr = host ? (float)host->sample_rate : 48000.0f;
+    widesky::dsp_init(st->dsp, sr, pd, arena, aux);
     for (uint32_t i = 0; i < WIDESKY_MODULE_PARAMS; ++i) st->ui_mirror[i] = st->dsp.params[i];
 }
 
@@ -104,6 +106,7 @@ float mod_get_param(const void *ptr, uint32_t idx)
 
 void mod_process(void *ptr, const float *const *in, float *const *out, uint32_t frames)
 {
+    if (!ptr || !in || !in[0] || !out || !out[0]) return;
     State *st = static_cast<State *>(ptr);
     float values[WIDESKY_MODULE_PARAMS];
     uint32_t mask = resona_parameter_consume(&st->inbox, values);

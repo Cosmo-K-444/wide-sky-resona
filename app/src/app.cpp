@@ -44,6 +44,9 @@ static constexpr uint32_t kRenameAlphaLen = sizeof(kRenameAlphabet) - 1u;
 /* Pages */
 enum { PAGE_CORE = 0, PAGE_CTRLS = 1, PAGE_PRESETS = 2, PAGE_INFO = 3, PAGE_COUNT = 4 };
 
+/* Preset page SELECTOR double-click window (DESIGN.md §13 item 54) */
+static constexpr uint32_t kSelDoubleClickMs = 350u;
+
 struct AccelState {
     uint32_t last_param_id;
     int32_t  last_dir;
@@ -87,8 +90,29 @@ struct AppState {
     uint32_t      store_writes;
     int           dirty;
     uint32_t      last_frame_ms;
+    uint8_t       sel_click_pending;
+    uint32_t      sel_click_deadline_ms;
+    uint32_t      push_ok_count;
+    uint32_t      push_fail_count;
+    int32_t       last_push_rc;
     uint8_t       in_lvl, out_lvl, cpu_pct;
 };
+
+void cancel_sel_click(AppState *s)
+{
+    s->sel_click_pending = 0u;
+    s->sel_click_deadline_ms = 0u;
+}
+
+void advance_page(AppState *s)
+{
+    s->page = (s->page + 1u) % PAGE_COUNT;
+    s->cursor = 0u;
+    s->editing = 0;
+    s->accel.idle_frames = 999u;
+    cancel_sel_click(s);
+    s->dirty = 1;
+}
 
 /* ---- Utility helpers ------------------------------------------------------ */
 void set_status(AppState *s, const char *msg)
@@ -182,8 +206,22 @@ void detect_module(AppState *s)
 
 int push_param(AppState *s, uint32_t idx, float val)
 {
-    if (!s->module_ok) return RESONA_ERR_STATE;
-    return P->program_effect_param_set(s->module_effect, idx, val);
+    if (!s->module_ok) {
+        s->last_push_rc = RESONA_ERR_STATE;
+        s->push_fail_count++;
+        return RESONA_ERR_STATE;
+    }
+    int rc = P->program_effect_param_set(s->module_effect, idx, val);
+    s->last_push_rc = rc;
+    if (rc == RESONA_OK) {
+        s->push_ok_count++;
+    } else {
+        s->push_fail_count++;
+        char msg[64];
+        P->format(msg, sizeof(msg), "WideSky param %u set err %d", (unsigned)idx, rc);
+        P->log(msg);
+    }
+    return rc;
 }
 
 void push_all_live(AppState *s)
@@ -865,7 +903,8 @@ void draw_footer(AppState *s, resona_ui *ui)
         for (uint32_t i = 0; i < PAGE_COUNT; ++i) {
             ui->text(ui->ctx, 8 + (int)i * 68, 158, 1, i == s->page ? kColAccent : kColMuted, tabs[i]);
         }
-        ui->text(ui->ctx, 282, 158, 1, kColMuted, "LIM:0");
+        if (s->push_fail_count > 0u) ui->text(ui->ctx, 282, 158, 1, kColWarn, "PERR");
+        else ui->text(ui->ctx, 282, 158, 1, kColMuted, "LIM:0");
     }
 }
 
@@ -943,19 +982,24 @@ void draw_screen(AppState *s)
                 ui->text(ui->ctx, x + 4, y + 3, 1, sel ? kColSel : kColText, line);
             }
         }
-        ui->text(ui->ctx, 8, 142, 1, kColMuted, "SEL CLK:LOAD  CUS CLK:SAVE+RENAME (DIRECT)");
+        ui->text(ui->ctx, 8, 142, 1, kColMuted, "SEL 1x:NEXT  2x:LOAD  CUS:SAVE+RENAME");
     } else {
-        P->format(line, sizeof(line), "Module: %s", s->module_ok ? "OK (Route A)" : "NOT IN SLOT");
+        if (s->module_ok) P->format(line, sizeof(line), "Module: OK (fx %u, Route A)", (unsigned)s->module_effect);
+        else P->format(line, sizeof(line), "Module: NOT IN SLOT");
         ui->text(ui->ctx, 10, 32, 1, s->module_ok ? kColOk : kColWarn, line);
+        P->format(line, sizeof(line), "Param TX: %u ok / %u err (rc %d)",
+                  (unsigned)s->push_ok_count, (unsigned)s->push_fail_count, (int)s->last_push_rc);
+        ui->text(ui->ctx, 10, 50, 1, s->push_fail_count ? kColWarn : kColText, line);
         P->format(line, sizeof(line), "Store: %u / 4096 B  (%s)", (unsigned)sizeof(ws_store_blob),
                   s->store_ok ? "OK" : "READ ERR");
-        ui->text(ui->ctx, 10, 50, 1, s->store_ok ? kColText : kColWarn, line);
+        ui->text(ui->ctx, 10, 68, 1, s->store_ok ? kColText : kColWarn, line);
         if (s->midi_channel == 0) P->format(line, sizeof(line), "Global MIDI Ch: Omni (0)");
         else P->format(line, sizeof(line), "Global MIDI Ch: %d", (int)s->midi_channel);
-        ui->text(ui->ctx, 10, 68, 1, kColText, line);
-        ui->text(ui->ctx, 10, 86, 1, kColMuted, "Limiter: DISABLED (first run)");
-        ui->text(ui->ctx, 10, 104, 1, kColMuted, "Hold CUS: Freeze  Hold SEL: Infinite");
-        ui->text(ui->ctx, 10, 122, 1, kColMuted, "Presets: 12 full (67 exact vals each)");
+        ui->text(ui->ctx, 10, 86, 1, kColText, line);
+        P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
+                  (unsigned)s->cpu_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
+        ui->text(ui->ctx, 10, 104, 1, kColMuted, line);
+        ui->text(ui->ctx, 10, 122, 1, kColMuted, "PRESETS: SEL 1x:NEXT  2x:LOAD  CUS:SAVE");
     }
 
     draw_footer(s, ui);
@@ -968,6 +1012,7 @@ void handle_input(AppState *s, const resona_event *ev)
 {
     /* Long-presses: mutually exclusive Freeze / Infinite (NO long-press reset!) */
     if (ev->kind == RESONA_EVENT_LONG) {
+        cancel_sel_click(s);
         uint32_t st = cur_packed_state(s);
         if (ev->input == RESONA_INPUT_CUSTOMIZE) {
             st = ws_toggle_freeze(st);
@@ -1010,22 +1055,27 @@ void handle_input(AppState *s, const resona_event *ev)
         return;
     }
 
-    /* Page switching on SELECTOR click (outside Preset Load) */
+    /* Preset page: SELECTOR double-click loads & stays; single-click waits ~350 ms then advances. */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_SELECTOR) {
         if (s->page == PAGE_PRESETS) {
-            load_preset_slot(s, s->preset_cursor);
-        } else {
-            s->page = (s->page + 1u) % PAGE_COUNT;
-            s->cursor = 0u;
-            s->editing = 0;
-            s->accel.idle_frames = 999u;
+            uint32_t now = s->last_frame_ms;
+            if (s->sel_click_pending && (int32_t)(now - s->sel_click_deadline_ms) <= 0) {
+                cancel_sel_click(s);
+                load_preset_slot(s, s->preset_cursor);
+            } else {
+                s->sel_click_pending = 1u;
+                s->sel_click_deadline_ms = now + kSelDoubleClickMs;
+            }
+            s->dirty = 1;
+            return;
         }
-        s->dirty = 1;
+        advance_page(s);
         return;
     }
 
     /* CUSTOMIZE click */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_CUSTOMIZE) {
+        cancel_sel_click(s);
         if (s->page == PAGE_PRESETS) {
             /* Direct overwrite (Guard 7 rejected!) then open rename editor */
             uint32_t slot = s->preset_cursor;
@@ -1050,6 +1100,7 @@ void handle_input(AppState *s, const resona_event *ev)
 
     /* Turns */
     if (ev->kind == RESONA_EVENT_TURN) {
+        cancel_sel_click(s);
         if (s->page == PAGE_PRESETS) {
             int p = (int)s->preset_cursor + ev->value;
             if (p < 0) p = 0;
@@ -1152,6 +1203,11 @@ int app_init(void *state, const resona_platform *platform)
     s->preset_cursor = 0u;
     s->store_ok = 0;
     s->accel.idle_frames = 999u;
+    s->sel_click_pending = 0u;
+    s->sel_click_deadline_ms = 0u;
+    s->push_ok_count = 0u;
+    s->push_fail_count = 0u;
+    s->last_push_rc = RESONA_OK;
 
     int32_t ch = 1;
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
@@ -1202,7 +1258,13 @@ void app_event(void *state, const resona_app_event *ev)
         handle_midi(s, ev->u.midi.port, ev->u.midi.data, ev->u.midi.len);
     } else if (ev->kind == RESONA_APP_EV_CHANGED) {
         if (ev->u.changed.what == RESONA_CHANGED_CHAIN || ev->u.changed.what == RESONA_CHANGED_PRESET) {
+            int was_ok = s->module_ok;
+            uint32_t prev_fx = s->module_effect;
             detect_module(s);
+            /* Re-push live params when module newly attaches or changes index (avoid feedback loop). */
+            if (s->module_ok && (!was_ok || prev_fx != s->module_effect)) {
+                push_all_live(s);
+            }
             s->dirty = 1;
         } else if (ev->u.changed.what == RESONA_CHANGED_GLOBAL) {
             int32_t ch = 0;
@@ -1219,6 +1281,12 @@ void app_frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
     s->last_frame_ms = ms;
+    if (s->sel_click_pending && (int32_t)(ms - s->sel_click_deadline_ms) >= 0) {
+        cancel_sel_click(s);
+        if (s->page == PAGE_PRESETS && !s->renaming) {
+            advance_page(s);
+        }
+    }
     s->accel.idle_frames++;
     if (s->status_timer > 0u) {
         if (--s->status_timer == 0u) s->dirty = 1;

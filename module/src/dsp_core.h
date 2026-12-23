@@ -171,6 +171,8 @@ struct DspState {
     uint32_t limiter_hits;
     uint32_t clip_over_95_hits;
     float    wet_peak;
+    uint8_t  buf_status;     /* bit0=predelay, bit1=arena, bit2=aux (0x7=all OK) */
+    uint32_t process_calls;
 
     /* Smoothers (Guard 6) */
     float c_cont;      /* 20 ms one-pole coeff */
@@ -387,6 +389,8 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     s.limiter_hits = 0u;
     s.clip_over_95_hits = 0u;
     s.wet_peak = 0.0f;
+    s.buf_status = (pd ? 1u : 0u) | (arena ? 2u : 0u) | (aux ? 4u : 0u);
+    s.process_calls = 0u;
     s.use_trim_override = 0;
     for (uint32_t i = 0; i < WIDESKY_MACHINE_COUNT; ++i) s.wet_trim_override[i] = kCalibratedWetTrim[i];
 
@@ -424,8 +428,9 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     if (s.fade_len > kFadeSamples) s.fade_len = kFadeSamples;
     s.fade_pos = 0u; s.fading = 0;
 
-    dsp_clear_buffers(s);
+    /* Compute target_damp/fb_gain before clear so s_damp starts initialized. */
     dsp_update_coeffs(s);
+    dsp_clear_buffers(s);
 }
 
 static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
@@ -1036,7 +1041,10 @@ static inline float proc_reflections(DspState &s, float x_in)
 /* ---- Block Audio Process -------------------------------------------------- */
 static inline void dsp_process(DspState &s, const float *in, float *out, uint32_t frames)
 {
-    if (!s.predelay_buf || !s.arena || !s.aux) {
+    if (!in || !out) return;
+    s.process_calls++;
+    /* Tank arena and aux scratch are required; missing pre-delay falls back to 0 ms only. */
+    if (!s.arena || !s.aux) {
         for (uint32_t i = 0; i < frames; ++i) out[i] = in[i]; /* never silence dry */
         return;
     }
@@ -1064,12 +1072,15 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
 
         /* Pre-delay write (Freeze mutes new input entering wet path!) */
         float wet_feed = dry * (1.0f - s.s_freeze);
-        s.predelay_buf[s.pd_write] = flush_denorm(wet_feed);
-        float pd_rd = (float)s.pd_write - s.s_predelay_smp;
-        float pd_out = s.s_predelay_smp < 1.0f
-                       ? wet_feed
-                       : ws_read_frac(s.predelay_buf, kPreDelaySamples, pd_rd);
-        if (++s.pd_write >= kPreDelaySamples) s.pd_write = 0u;
+        float pd_out = wet_feed;
+        if (s.predelay_buf) {
+            s.predelay_buf[s.pd_write] = flush_denorm(wet_feed);
+            float pd_rd = (float)s.pd_write - s.s_predelay_smp;
+            pd_out = s.s_predelay_smp < 1.0f
+                     ? wet_feed
+                     : ws_read_frac(s.predelay_buf, kPreDelaySamples, pd_rd);
+            if (++s.pd_write >= kPreDelaySamples) s.pd_write = 0u;
+        }
 
         /* Run selected machine */
         float wet = 0.0f;
