@@ -448,6 +448,7 @@ async function writePreset(slot: number, rec: Preset, cmd = CMD.WRITE_ONE) {
 const validName = (s: string) => s.length <= 16 && /^[A-Za-z0-9 _\-+]*$/.test(s)
 
 /* Authoritative local-drag Knob — ZERO stutter from in-flight readbacks! */
+let activeKnobListener: ((text: string) => void) | null = null
 function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, dimmed = false, tooltip, choices, onChange, onCommit }: {
   dragKey: string; label: string; value: number; min: number; max: number; unit: string
   step?: number; small?: boolean; dimmed?: boolean; tooltip?: string; choices?: { v: number; t: string }[]
@@ -462,6 +463,7 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
   const idx = choices ? Math.max(0, choices.findIndex((c) => c.v === Math.round(displayVal))) : 0
   const norm = choices ? (choices.length > 1 ? idx / (choices.length - 1) : 0) : clamp((displayVal - min) / (max - min), 0, 1)
 
+  const showActive = (v: number) => { const c = choices?.find((x) => x.v === Math.round(v)); activeKnobListener?.(label + ' ' + (c ? c.t : fmt(v) + unit)) }
   const calcFromNorm = (n: number, stp = step) => {
     n = clamp(n, 0, 1)
     if (choices) return choices[Math.round(n * (choices.length - 1))].v
@@ -478,6 +480,7 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
           start.current = { y: e.clientY, n: norm, step }
           latestRef.current = displayVal
           setDragVal(displayVal)
+          showActive(displayVal)
           ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
@@ -485,6 +488,7 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
           const nv = calcFromNorm(start.current.n + (start.current.y - e.clientY) / 150, start.current.step)
           latestRef.current = nv
           setDragVal(nv)
+          showActive(nv)
           onChange(nv)
         }}
         onPointerUp={() => {
@@ -524,12 +528,14 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
             const nv = choices[nextIdx].v
             if (nv !== displayVal) {
               settleUntil.set(dragKey, now + (bleChar ? 1500 : 600))
+              showActive(nv)
               onChange(nv)
               if (onCommit) onCommit(nv)
             }
             return
           }
           const nv = calcFromNorm(norm + (e.deltaY < 0 ? 0.02 : -0.02))
+          showActive(nv)
           onChange(nv)
           if (onCommit) onCommit(nv)
         }}
@@ -762,6 +768,8 @@ export default function App() {
     st.set({ live })
     sendLive(0, n, true)
   }
+  const [activeKnob, setActiveKnob] = useState('')
+  useEffect(() => { activeKnobListener = setActiveKnob; return () => { activeKnobListener = null } }, [])
   const setState = async (v: number) => {
     const norm = (v & 1) === 0 ? 0 : ((v & 2) ? 3 : ((v & 4) ? 5 : 1))
     const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
@@ -777,7 +785,7 @@ export default function App() {
         <div className="topRow">
           <div className="display">
             <div className="machineName">{ms.name.toUpperCase()}</div>
-            <div className="decayReadout">Decay {fmt(st.live.core[1])} ms</div>
+            <div className="decayReadout">{activeKnob || ('Decay ' + fmt(st.live.core[1]) + ' ms')}</div>
           </div>
           <Knob dragKey="p_1" label="Decay" value={st.live.core[1]} min={ms.min} max={ms.max} unit=" ms" step={ms.max <= 2000 ? 10 : 50} onChange={(v) => setCore(1, v, false)} onCommit={(v) => setCore(1, v, true)} />
           <Knob dragKey="p_2" label="Pre-delay" value={st.live.core[2]} min={0} max={1500} unit=" ms" onChange={(v) => setCore(2, v, false)} onCommit={(v) => setCore(2, v, true)} />
