@@ -407,3 +407,18 @@ html, body { overflow-anchor: none; }
   .midRow .typeBox { width: 100%; }
   .brand { text-align: center; }
 }
+
+@media (min-width: 641px) and (min-height: 701px) {
+  .midRow { display: grid; grid-template-columns: minmax(280px, 1.5fr) minmax(130px, 1fr) 95px 105px; gap: 10px; align-items: center; justify-items: center; }
+  .midRow .typeBox { width: 100%; }
+  .brand { text-align: center; }
+}
+@media (orientation: landscape) and (max-height: 700px) {
+  .pedal { padding: 6px 12px; }
+  .display { height: min(56px, 15svh); }
+  .knob { width: min(36px, 9.5svh); height: min(36px, 9.5svh); }
+  .knobWrap.small .knob { width: min(31px, 8.5svh); height: min(31px, 8.5svh); }
+  .footRow { margin-top: 2px; }
+  .foot { width: min(31px, 8.5svh); height: min(31px, 8.5svh); }
+  .footLabel { display: block; line-height: 1; }
+}
