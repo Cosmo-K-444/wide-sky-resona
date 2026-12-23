@@ -171,6 +171,14 @@ struct DspState {
     uint32_t limiter_hits;
     uint32_t clip_over_95_hits;
     float    wet_peak;
+    uint8_t  buf_status;     /* bit0=predelay, bit1=arena, bit2=aux (0x7=all OK) */
+    uint32_t process_calls;
+    /* Bounded incremental tank clear on machine switch (prevents 374 KB audio-thread stall). */
+    uint32_t clear_arena_pos;
+    uint32_t clear_arena_end;
+    uint32_t clear_aux_pos;
+    uint32_t clear_aux_end;
+    uint32_t max_clear_per_block;
 
     /* Smoothers (Guard 6) */
     float c_cont;      /* 20 ms one-pole coeff */
@@ -254,6 +262,39 @@ static inline float ws_allpass(float *buf, uint32_t len, uint32_t &idx, float x,
     return d - g * v;
 }
 
+static constexpr uint32_t kClearChunkFloats = 1024u; /* max 4 KB PSRAM cleared per audio block */
+
+static inline uint32_t dsp_active_arena_len(uint32_t m)
+{
+    switch (m) {
+        case WS_M_ROOM:        return 9756u;          /* sum(kRoomComb[i] + 64) */
+        case WS_M_HALL:        return 8u * kHallStride; /* 25600 */
+        case WS_M_PLATE:       return 4u * 2600u;     /* 10400 */
+        case WS_M_SPRING:      return 2u * 2400u;     /* 4800 */
+        case WS_M_SWELL:
+        case WS_M_BLOOM:
+        case WS_M_CHORALE:
+        case WS_M_SHIMMER:     return 6u * 3200u;     /* 19200 */
+        case WS_M_CLOUD:       return 8u * kCloudStride; /* 77824 */
+        case WS_M_MAGNETO:     return 73728u;         /* 1.536 s tape line */
+        case WS_M_NONLINEAR:   return 4u * 2048u;     /* 8192 */
+        case WS_M_REFLECTIONS: return 0u;             /* aux ER/diff only */
+        default:               return kArenaSamples;
+    }
+}
+
+static inline void dsp_reset_scalars_only(DspState &s)
+{
+    for (uint32_t i = 0; i < 8u; ++i) { s.line_idx[i] = 0u; s.lp[i] = 0.0f; }
+    for (uint32_t i = 0; i < 16u; ++i) s.ap_idx[i] = 0u;
+    for (uint32_t i = 0; i < 4u; ++i) { s.diff_idx[i] = 0u; s.extra_idx[i] = 0u; }
+    s.er_write = 0u; s.spec_write = 0u;
+    s.er_lp = 0.0f; s.in_lp = 0.0f; s.sh_lp = 0.0f;
+    s.dc_x = 0.0f; s.dc_y = 0.0f;
+    s.env = 0.0f; s.swell_gain = 0.0f; s.gate_gain = 1.0f;
+    s.sh_phase = 0.0f; s.rev_read = 0.0f; s.rev_count = 0u;
+}
+
 static inline void dsp_clear_buffers(DspState &s)
 {
     if (s.predelay_buf) {
@@ -265,14 +306,8 @@ static inline void dsp_clear_buffers(DspState &s)
     if (s.aux) {
         for (uint32_t i = 0; i < kAuxSamples; ++i) s.aux[i] = 0.0f;
     }
-    for (uint32_t i = 0; i < 8u; ++i) { s.line_idx[i] = 0u; s.lp[i] = 0.0f; }
-    for (uint32_t i = 0; i < 16u; ++i) s.ap_idx[i] = 0u;
-    for (uint32_t i = 0; i < 4u; ++i) { s.diff_idx[i] = 0u; s.extra_idx[i] = 0u; }
-    s.pd_write = 0u; s.er_write = 0u; s.spec_write = 0u;
-    s.er_lp = 0.0f; s.in_lp = 0.0f; s.sh_lp = 0.0f;
-    s.dc_x = 0.0f; s.dc_y = 0.0f;
-    s.env = 0.0f; s.swell_gain = 0.0f; s.gate_gain = 1.0f;
-    s.sh_phase = 0.0f; s.rev_read = 0.0f; s.rev_count = 0u;
+    dsp_reset_scalars_only(s);
+    s.pd_write = 0u;
     s.lfo_phase = 0.0f; s.lfo2_phase = 0.0f;
     s.s_mix = s.params[WS_P_MIX];
     s.s_damp = s.target_damp;
@@ -282,25 +317,18 @@ static inline void dsp_clear_buffers(DspState &s)
     s.s_freeze = (s.packed_state & WS_STATE_FREEZE) ? 1.0f : 0.0f;
     s.s_infinite = (s.packed_state & WS_STATE_INFINITE) ? 1.0f : 0.0f;
     s.fading = 0; s.fade_pos = 0u;
+    s.clear_arena_pos = 0u; s.clear_arena_end = 0u;
+    s.clear_aux_pos = 0u;   s.clear_aux_end = 0u;
 }
 
-static inline void dsp_clear_tank_only(DspState &s)
+/* Schedule bounded incremental tank clear (preserves LFO phase & fade buffer). */
+static inline void dsp_begin_tank_clear(DspState &s)
 {
-    if (s.arena) {
-        for (uint32_t i = 0; i < kArenaSamples; ++i) s.arena[i] = 0.0f;
-    }
-    if (s.aux) {
-        /* Clear everything except fade tail buffer [kOffFade..kOffFade+kFadeSamples) */
-        for (uint32_t i = 0; i < kOffFade; ++i) s.aux[i] = 0.0f;
-    }
-    for (uint32_t i = 0; i < 8u; ++i) { s.line_idx[i] = 0u; s.lp[i] = 0.0f; }
-    for (uint32_t i = 0; i < 16u; ++i) s.ap_idx[i] = 0u;
-    for (uint32_t i = 0; i < 4u; ++i) { s.diff_idx[i] = 0u; s.extra_idx[i] = 0u; }
-    s.er_write = 0u; s.spec_write = 0u;
-    s.er_lp = 0.0f; s.in_lp = 0.0f; s.sh_lp = 0.0f;
-    s.dc_x = 0.0f; s.dc_y = 0.0f;
-    s.env = 0.0f; s.swell_gain = 0.0f; s.gate_gain = 1.0f;
-    s.sh_phase = 0.0f; s.rev_read = 0.0f; s.rev_count = 0u;
+    dsp_reset_scalars_only(s);
+    s.clear_arena_pos = 0u;
+    s.clear_arena_end = s.arena ? dsp_active_arena_len(s.machine) : 0u;
+    s.clear_aux_pos = 0u;
+    s.clear_aux_end = s.aux ? kOffFade : 0u;
 }
 
 static inline void dsp_update_coeffs(DspState &s)
@@ -387,6 +415,11 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     s.limiter_hits = 0u;
     s.clip_over_95_hits = 0u;
     s.wet_peak = 0.0f;
+    s.buf_status = (pd ? 1u : 0u) | (arena ? 2u : 0u) | (aux ? 4u : 0u);
+    s.process_calls = 0u;
+    s.clear_arena_pos = 0u; s.clear_arena_end = 0u;
+    s.clear_aux_pos = 0u;   s.clear_aux_end = 0u;
+    s.max_clear_per_block = 0u;
     s.use_trim_override = 0;
     for (uint32_t i = 0; i < WIDESKY_MACHINE_COUNT; ++i) s.wet_trim_override[i] = kCalibratedWetTrim[i];
 
@@ -424,8 +457,13 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     if (s.fade_len > kFadeSamples) s.fade_len = kFadeSamples;
     s.fade_pos = 0u; s.fading = 0;
 
-    dsp_clear_buffers(s);
+    /* Compute target_damp/fb_gain and reset scalar state.
+     * Declared PSRAM buffers are already zeroed by the host before init();
+     * mod_reset() still runs full dsp_clear_buffers() for determinism. */
     dsp_update_coeffs(s);
+    dsp_reset_scalars_only(s);
+    s.pd_write = 0u;
+    s.s_damp = s.target_damp;
 }
 
 static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
@@ -450,7 +488,7 @@ static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
             }
             s.fading = 1;
             s.fade_pos = 0u;
-            dsp_clear_tank_only(s);
+            dsp_begin_tank_clear(s);
         }
         dsp_update_coeffs(s);
         return;
@@ -1036,7 +1074,10 @@ static inline float proc_reflections(DspState &s, float x_in)
 /* ---- Block Audio Process -------------------------------------------------- */
 static inline void dsp_process(DspState &s, const float *in, float *out, uint32_t frames)
 {
-    if (!s.predelay_buf || !s.arena || !s.aux) {
+    if (!in || !out) return;
+    s.process_calls++;
+    /* Tank arena and aux scratch are required; missing pre-delay falls back to 0 ms only. */
+    if (!s.arena || !s.aux) {
         for (uint32_t i = 0; i < frames; ++i) out[i] = in[i]; /* never silence dry */
         return;
     }
@@ -1048,6 +1089,42 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
     float t_on     = (s.packed_state & WS_STATE_REVERB_ON) ? 1.0f : 0.0f;
     float t_freeze = (s.packed_state & WS_STATE_FREEZE)    ? 1.0f : 0.0f;
     float t_inf    = (s.packed_state & WS_STATE_INFINITE)  ? 1.0f : 0.0f;
+
+    /* Bounded incremental clear after machine switch: at most kClearChunkFloats per block.
+     * Wet stays muted until clear finishes; dry remains untouched and continuous. */
+    int clearing = (s.clear_arena_pos < s.clear_arena_end) || (s.clear_aux_pos < s.clear_aux_end);
+    if (clearing) {
+        uint32_t budget = kClearChunkFloats;
+        uint32_t cleared = 0u;
+        while (budget > 0u && s.clear_arena_pos < s.clear_arena_end) {
+            s.arena[s.clear_arena_pos++] = 0.0f;
+            budget--; cleared++;
+        }
+        while (budget > 0u && s.clear_aux_pos < s.clear_aux_end) {
+            s.aux[s.clear_aux_pos++] = 0.0f;
+            budget--; cleared++;
+        }
+        if (cleared > s.max_clear_per_block) s.max_clear_per_block = cleared;
+        for (uint32_t i = 0; i < frames; ++i) {
+            float dry = in[i];
+            if (!(dry == dry)) dry = 0.0f;
+            s.s_mix          += (s.params[WS_P_MIX]  - s.s_mix)          * s.c_cont;
+            s.s_damp         += (s.target_damp       - s.s_damp)         * s.c_cont;
+            s.s_predelay_smp += (target_pd_smp       - s.s_predelay_smp) * s.c_cont;
+            s.s_mod          += (s.params[WS_P_MOD]  - s.s_mod)          * s.c_cont;
+            s.s_reverb_on    += (t_on                - s.s_reverb_on)    * s.c_hold;
+            s.s_freeze       += (t_freeze            - s.s_freeze)       * s.c_hold;
+            s.s_infinite     += (t_inf               - s.s_infinite)     * s.c_hold;
+            if (s.predelay_buf) {
+                s.predelay_buf[s.pd_write] = flush_denorm(dry * (1.0f - s.s_freeze));
+                if (++s.pd_write >= kPreDelaySamples) s.pd_write = 0u;
+            }
+            s.lfo_phase += lfo_inc;
+            if (s.lfo_phase >= 1.0f) s.lfo_phase -= 1.0f;
+            out[i] = flush_denorm(dry);
+        }
+        return;
+    }
 
     for (uint32_t i = 0; i < frames; ++i) {
         float dry = in[i];
@@ -1064,12 +1141,15 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
 
         /* Pre-delay write (Freeze mutes new input entering wet path!) */
         float wet_feed = dry * (1.0f - s.s_freeze);
-        s.predelay_buf[s.pd_write] = flush_denorm(wet_feed);
-        float pd_rd = (float)s.pd_write - s.s_predelay_smp;
-        float pd_out = s.s_predelay_smp < 1.0f
-                       ? wet_feed
-                       : ws_read_frac(s.predelay_buf, kPreDelaySamples, pd_rd);
-        if (++s.pd_write >= kPreDelaySamples) s.pd_write = 0u;
+        float pd_out = wet_feed;
+        if (s.predelay_buf) {
+            s.predelay_buf[s.pd_write] = flush_denorm(wet_feed);
+            float pd_rd = (float)s.pd_write - s.s_predelay_smp;
+            pd_out = s.s_predelay_smp < 1.0f
+                     ? wet_feed
+                     : ws_read_frac(s.predelay_buf, kPreDelaySamples, pd_rd);
+            if (++s.pd_write >= kPreDelaySamples) s.pd_write = 0u;
+        }
 
         /* Run selected machine */
         float wet = 0.0f;

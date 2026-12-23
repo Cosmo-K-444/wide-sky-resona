@@ -304,6 +304,7 @@ int main()
         widesky::dsp_set_param(dsp, WS_P_MIX, 100.0f);
         widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
         dsp.s_mix = 100.0f; dsp.s_predelay_smp = 0.0f; dsp.fading = 0;
+        widesky::dsp_clear_buffers(dsp);
         for (int pos = 0; pos < hot_len; pos += 64) {
             widesky::dsp_process(dsp, hot_in.data() + pos, hot_out.data() + pos, (uint32_t)std::min(64, hot_len - pos));
         }
@@ -315,6 +316,49 @@ int main()
     float bmin = 1e9f, bmax = -1e9f;
     for (int m = 0; m < 12; ++m) { if (burst_rms[m] < bmin) bmin = burst_rms[m]; if (burst_rms[m] > bmax) bmax = burst_rms[m]; }
     std::printf("  [Note Burst Spread] min=%.2f dB, max=%.2f dB, spread=%.2f dB\n", bmin, bmax, bmax - bmin);
+
+    /* 10. Bounded Machine-Switch Test: Room -> Chorale -> Cloud -> Magneto -> Reflections */
+    std::printf("\n[Bounded Incremental Machine-Switch Test]\n");
+    std::fill(pd.begin(), pd.end(), 0.0f);
+    std::fill(arena.begin(), arena.end(), 0.0f);
+    std::fill(aux.begin(), aux.end(), 0.0f);
+    widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+    widesky::dsp_set_param(dsp, WS_P_MIX, 75.0f);
+    widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
+    widesky::dsp_set_param(dsp, WS_P_STATE, (float)WS_STATE_REVERB_ON);
+    const uint32_t seq[5] = { WS_M_ROOM, WS_M_CHORALE, WS_M_CLOUD, WS_M_MAGNETO, WS_M_REFLECTIONS };
+    std::vector<float> sw_in(64, 0.0f), sw_out(64, 0.0f);
+    for (uint32_t s_idx = 0; s_idx < 5u; ++s_idx) {
+        uint32_t m = seq[s_idx];
+        dsp.max_clear_per_block = 0u;
+        widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)m);
+        for (uint32_t c = 0; c < 5u; ++c) widesky::dsp_set_param(dsp, WS_P_CTRL1 + c, kWsMachines[m].ctrls[c].def_val);
+        int sw_nans = 0;
+        double wet_energy = 0.0;
+        uint32_t blocks = 400u; /* ~533 ms @ 48 kHz / 64 frames: covers even Cloud 76-block clear + wet tail */
+        for (uint32_t b = 0; b < blocks; ++b) {
+            for (int i = 0; i < 64; ++i) {
+                uint32_t t = b * 64u + (uint32_t)i;
+                sw_in[i] = (t >= 6400u && t < 16000u)
+                    ? 0.5f * std::sin(2.0f * 3.14159265f * 220.0f * t / sr)
+                    : 0.0f;
+            }
+            widesky::dsp_process(dsp, sw_in.data(), sw_out.data(), 64u);
+            for (int i = 0; i < 64; ++i) {
+                if (!std::isfinite(sw_out[i])) sw_nans++;
+                if (b >= 260u) wet_energy += (double)sw_out[i] * sw_out[i]; /* dry is 0 here -> pure wet tail! */
+            }
+        }
+        check(dsp.max_clear_per_block <= widesky::kClearChunkFloats, "Machine switch clear bounded <= 1024 floats/block");
+        check(sw_nans == 0, "Machine switch zero NaN/Inf");
+        check(dsp.clear_arena_pos == dsp.clear_arena_end && dsp.clear_aux_pos == dsp.clear_aux_end,
+              "Machine switch clear completed");
+        if (m != WS_M_REFLECTIONS) {
+            check(wet_energy > 1e-6, "Wet tail audible after bounded clear");
+        }
+        std::printf("  -> %-11s max_clear/blk=%4u (<=%u), NaN=%d, tail_E=%.4f\n",
+                    kWsMachines[m].name, dsp.max_clear_per_block, widesky::kClearChunkFloats, sw_nans, wet_energy);
+    }
 
     std::printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

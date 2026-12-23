@@ -44,6 +44,9 @@ static constexpr uint32_t kRenameAlphaLen = sizeof(kRenameAlphabet) - 1u;
 /* Pages */
 enum { PAGE_CORE = 0, PAGE_CTRLS = 1, PAGE_PRESETS = 2, PAGE_INFO = 3, PAGE_COUNT = 4 };
 
+/* Preset page SELECTOR double-click window (DESIGN.md §13 item 54) */
+static constexpr uint32_t kSelDoubleClickMs = 350u;
+
 struct AccelState {
     uint32_t last_param_id;
     int32_t  last_dir;
@@ -86,9 +89,40 @@ struct AppState {
     uint32_t      status_timer;
     uint32_t      store_writes;
     int           dirty;
-    uint32_t      last_frame_ms;
-    uint8_t       in_lvl, out_lvl, cpu_pct;
+    uint32_t      frame_count;
+    uint8_t       sel_click_pending;
+    uint32_t      sel_click_frame;
+    uint32_t      load_job_id;
+    uint8_t       load_attempts;
+    uint32_t      load_retry_frame;
+    uint8_t       fx_enabled;
+    uint8_t       fx_tripped;
+    uint8_t       pgm_enabled;
+    uint8_t       global_bypass;
+    uint32_t      push_ok_count;
+    uint32_t      push_fail_count;
+    int32_t       last_push_rc;
+    uint8_t       in_lvl, out_lvl, cpu_pct, dsp_load_pct;
 };
+
+static constexpr uint8_t kMaxLoadAttempts = 3u;
+static constexpr uint32_t kLoadRetryDelayFrames = 60u;
+
+void cancel_sel_click(AppState *s)
+{
+    s->sel_click_pending = 0u;
+    s->sel_click_frame = 0u;
+}
+
+void advance_page(AppState *s)
+{
+    s->page = (s->page + 1u) % PAGE_COUNT;
+    s->cursor = 0u;
+    s->editing = 0;
+    s->accel.idle_frames = 999u;
+    cancel_sel_click(s);
+    s->dirty = 1;
+}
 
 /* ---- Utility helpers ------------------------------------------------------ */
 void set_status(AppState *s, const char *msg)
@@ -165,25 +199,141 @@ void init_factory_store(AppState *s)
 }
 
 /* ---- Route A: Detect & Push to Active WideSky Module ---------------------- */
+int name_is_widesky(const char *name)
+{
+    const char *want = "WideSky Reverb";
+    for (int i = 0; want[i]; ++i) if (name[i] != want[i]) return 0;
+    return name[14] == '\0';
+}
+
 void detect_module(AppState *s)
 {
-    resona_chain_view view;
+    resona_chain_view view{};
+    view.version = 1u;
+    view.size = sizeof(view);
     s->module_ok = 0;
     s->module_effect = 0u;
+    s->fx_enabled = 0u;
+    s->fx_tripped = 0u;
+    s->pgm_enabled = 1u;
+    s->global_bypass = 0u;
+
+    resona_program_info pinfo{};
+    pinfo.version = 1u;
+    pinfo.size = sizeof(pinfo);
+    if (P->program_info && P->program_info(&pinfo) == RESONA_OK) {
+        s->pgm_enabled = pinfo.enabled ? 1u : 0u;
+    }
+    int32_t byp = 0;
+    if (P->setting_get && P->setting_get(RESONA_SETTING_BYPASS, &byp) == RESONA_OK) {
+        s->global_bypass = byp ? 1u : 0u;
+    }
     if (P->program_chain(&view) != RESONA_OK) return;
-    for (uint32_t i = 0; i < view.count && i < RESONA_CHAIN_MAX; ++i) {
-        if (view.effects[i].source == RESONA_CHAIN_RPK && view.effects[i].parameter_count == WIDESKY_MODULE_PARAMS) {
-            s->module_ok = 1;
-            s->module_effect = i;
-            return;
+    if (view.count == 1u && view.effects[0].source == RESONA_CHAIN_RPK &&
+        view.effects[0].parameter_count == WIDESKY_MODULE_PARAMS &&
+        name_is_widesky(view.effects[0].name)) {
+        s->module_ok = 1;
+        s->module_effect = 0u;
+        s->fx_enabled = view.effects[0].enabled ? 1u : 0u;
+        s->fx_tripped = view.effects[0].tripped ? 1u : 0u;
+    }
+}
+
+void push_all_live(AppState *s);
+
+void ensure_module_loaded(AppState *s)
+{
+    detect_module(s);
+    if (s->module_ok) { push_all_live(s); return; }
+    if (s->load_job_id || s->load_attempts >= kMaxLoadAttempts) return;
+    for (uint32_t slot = 0; slot < 50u; ++slot) {
+        resona_preset_info info{};
+        if (P->preset_info(slot, &info) != RESONA_OK || !info.used) continue;
+        if (!name_is_widesky(info.name)) continue;
+        s->load_attempts++;
+        s->load_retry_frame = s->frame_count + kLoadRetryDelayFrames;
+        int id = P->program_submit(RESONA_PROGRAM_LOAD, slot, nullptr, 0u);
+        if (id > 0) { s->load_job_id = (uint32_t)id; set_status(s, "LOADING WIDESKY MODULE"); }
+        else set_status(s, "WIDESKY MODULE LOAD REFUSED");
+        return;
+    }
+    s->load_attempts = kMaxLoadAttempts;
+    set_status(s, "WIDESKY MODULE NOT IN SLOT");
+}
+
+void poll_load_job(AppState *s)
+{
+    if (!s->load_job_id) return;
+    resona_program_job job{};
+    job.version = 1u;
+    job.size = sizeof(job);
+    if (P->program_job(&job) != RESONA_OK || job.id != s->load_job_id) return;
+    if (job.state == RESONA_PROGRAM_COMPLETE || job.state == RESONA_PROGRAM_FAILED ||
+        job.state == RESONA_PROGRAM_CANCELLED) {
+        int ok = (job.state == RESONA_PROGRAM_COMPLETE && job.result == 0);
+        s->load_job_id = 0u;
+        detect_module(s);
+        if (ok && s->module_ok) {
+            s->load_attempts = 0u;
+            push_all_live(s);
+            set_status(s, "WIDESKY MODULE LOADED");
+        } else {
+            s->load_retry_frame = s->frame_count + kLoadRetryDelayFrames;
+            set_status(s, "WIDESKY MODULE LOAD FAILED");
         }
+        s->dirty = 1;
+    }
+}
+
+void refresh_meters_and_load(AppState *s)
+{
+    uint8_t in_m = s->in_lvl;
+    uint8_t out_m = s->out_lvl;
+    uint8_t cpu_m = s->cpu_pct;
+    uint8_t dsp_m = s->dsp_load_pct;
+    if (P->meters) {
+        P->meters(&in_m, &out_m, &cpu_m);
+    }
+    if (P->program_resources) {
+        resona_program_resources res{};
+        P->program_resources(&res);
+        if (res.budget_ticks > 0u) {
+            uint32_t pct = (uint32_t)(((uint64_t)res.reserved_ticks * 100u + (res.budget_ticks / 2u)) / res.budget_ticks);
+            if (pct > 100u) pct = 100u;
+            dsp_m = (uint8_t)pct;
+        } else {
+            dsp_m = cpu_m;
+        }
+    } else {
+        dsp_m = cpu_m;
+    }
+    if (in_m != s->in_lvl || out_m != s->out_lvl || cpu_m != s->cpu_pct || dsp_m != s->dsp_load_pct) {
+        s->in_lvl = in_m;
+        s->out_lvl = out_m;
+        s->cpu_pct = cpu_m;
+        s->dsp_load_pct = dsp_m;
+        s->dirty = 1;
     }
 }
 
 int push_param(AppState *s, uint32_t idx, float val)
 {
-    if (!s->module_ok) return RESONA_ERR_STATE;
-    return P->program_effect_param_set(s->module_effect, idx, val);
+    if (!s->module_ok) {
+        s->last_push_rc = RESONA_ERR_STATE;
+        s->push_fail_count++;
+        return RESONA_ERR_STATE;
+    }
+    int rc = P->program_effect_param_set(s->module_effect, idx, val);
+    s->last_push_rc = rc;
+    if (rc == RESONA_OK) {
+        s->push_ok_count++;
+    } else {
+        s->push_fail_count++;
+        char msg[64];
+        P->format(msg, sizeof(msg), "WideSky param %u set err %d", (unsigned)idx, rc);
+        P->log(msg);
+    }
+    return rc;
 }
 
 void push_all_live(AppState *s)
@@ -849,8 +999,8 @@ void draw_header(AppState *s, resona_ui *ui)
     int act = s->store.header.active_preset;
     P->format(line, sizeof(line), "P%02d", act >= 0 ? act + 1 : 0);
     ui->text(ui->ctx, 256, 7, 1, kColText, line);
-    P->format(line, sizeof(line), "%u%%", (unsigned)s->cpu_pct);
-    ui->text(ui->ctx, 288, 7, 1, s->cpu_pct > 80 ? kColWarn : kColMuted, line);
+    P->format(line, sizeof(line), "%u%%", (unsigned)s->dsp_load_pct);
+    ui->text(ui->ctx, 288, 7, 1, s->dsp_load_pct > 80 ? kColWarn : kColMuted, line);
 }
 
 void draw_footer(AppState *s, resona_ui *ui)
@@ -860,12 +1010,21 @@ void draw_footer(AppState *s, resona_ui *ui)
         ui->text(ui->ctx, 6, 158, 1, kColSel, s->status_msg);
     } else if (!s->module_ok) {
         ui->text(ui->ctx, 6, 158, 1, kColWarn, "WARN: WIDESKY MODULE NOT IN SLOT");
+    } else if (s->fx_tripped) {
+        ui->text(ui->ctx, 6, 158, 1, kColWarn, "MODULE TRIPPED");
+    } else if (s->global_bypass) {
+        ui->text(ui->ctx, 6, 158, 1, kColWarn, "GLOBAL BYPASS ON");
+    } else if (!s->pgm_enabled) {
+        ui->text(ui->ctx, 6, 158, 1, kColWarn, "PRESET DISABLED");
+    } else if (!s->fx_enabled) {
+        ui->text(ui->ctx, 6, 158, 1, kColWarn, "EFFECT DISABLED");
     } else {
         const char *tabs[PAGE_COUNT] = {"CORE", "CTRLS", "PRESETS", "INFO"};
         for (uint32_t i = 0; i < PAGE_COUNT; ++i) {
             ui->text(ui->ctx, 8 + (int)i * 68, 158, 1, i == s->page ? kColAccent : kColMuted, tabs[i]);
         }
-        ui->text(ui->ctx, 282, 158, 1, kColMuted, "LIM:0");
+        if (s->push_fail_count > 0u) ui->text(ui->ctx, 282, 158, 1, kColWarn, "PERR");
+        else ui->text(ui->ctx, 282, 158, 1, kColMuted, "LIM:0");
     }
 }
 
@@ -943,23 +1102,41 @@ void draw_screen(AppState *s)
                 ui->text(ui->ctx, x + 4, y + 3, 1, sel ? kColSel : kColText, line);
             }
         }
-        ui->text(ui->ctx, 8, 142, 1, kColMuted, "SEL CLK:LOAD  CUS CLK:SAVE+RENAME (DIRECT)");
+        ui->text(ui->ctx, 8, 142, 1, kColMuted, "SEL 1x:NEXT  2x:LOAD  CUS:SAVE+RENAME");
     } else {
-        P->format(line, sizeof(line), "Module: %s", s->module_ok ? "OK (Route A)" : "NOT IN SLOT");
-        ui->text(ui->ctx, 10, 32, 1, s->module_ok ? kColOk : kColWarn, line);
+        uint16_t mod_col = kColWarn;
+        if (!s->module_ok) {
+            P->format(line, sizeof(line), "Module: NOT IN SLOT");
+        } else if (s->fx_tripped) {
+            P->format(line, sizeof(line), "Module: TRIPPED (fx %u)", (unsigned)s->module_effect);
+        } else if (s->global_bypass) {
+            P->format(line, sizeof(line), "Module: GLOBAL BYPASS");
+        } else if (!s->pgm_enabled) {
+            P->format(line, sizeof(line), "Module: PRESET OFF");
+        } else if (!s->fx_enabled) {
+            P->format(line, sizeof(line), "Module: EFFECT OFF");
+        } else {
+            P->format(line, sizeof(line), "Module: OK (fx %u, Route A)", (unsigned)s->module_effect);
+            mod_col = kColOk;
+        }
+        ui->text(ui->ctx, 10, 32, 1, mod_col, line);
+        P->format(line, sizeof(line), "Param TX: %u ok / %u err (rc %d)",
+                  (unsigned)s->push_ok_count, (unsigned)s->push_fail_count, (int)s->last_push_rc);
+        ui->text(ui->ctx, 10, 50, 1, s->push_fail_count ? kColWarn : kColText, line);
         P->format(line, sizeof(line), "Store: %u / 4096 B  (%s)", (unsigned)sizeof(ws_store_blob),
                   s->store_ok ? "OK" : "READ ERR");
-        ui->text(ui->ctx, 10, 50, 1, s->store_ok ? kColText : kColWarn, line);
+        ui->text(ui->ctx, 10, 68, 1, s->store_ok ? kColText : kColWarn, line);
         if (s->midi_channel == 0) P->format(line, sizeof(line), "Global MIDI Ch: Omni (0)");
         else P->format(line, sizeof(line), "Global MIDI Ch: %d", (int)s->midi_channel);
-        ui->text(ui->ctx, 10, 68, 1, kColText, line);
-        ui->text(ui->ctx, 10, 86, 1, kColMuted, "Limiter: DISABLED (first run)");
-        ui->text(ui->ctx, 10, 104, 1, kColMuted, "Hold CUS: Freeze  Hold SEL: Infinite");
-        ui->text(ui->ctx, 10, 122, 1, kColMuted, "Presets: 12 full (67 exact vals each)");
+        ui->text(ui->ctx, 10, 86, 1, kColText, line);
+        P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
+                  (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
+        ui->text(ui->ctx, 10, 104, 1, kColMuted, line);
+        ui->text(ui->ctx, 10, 122, 1, kColMuted, "PRESETS: SEL 1x:NEXT  2x:LOAD  CUS:SAVE");
     }
 
     draw_footer(s, ui);
-    P->screen_present(0, 0, 0, 0);
+    P->screen_present(0, 0, 320, 172);
     s->dirty = 0;
 }
 
@@ -968,6 +1145,7 @@ void handle_input(AppState *s, const resona_event *ev)
 {
     /* Long-presses: mutually exclusive Freeze / Infinite (NO long-press reset!) */
     if (ev->kind == RESONA_EVENT_LONG) {
+        cancel_sel_click(s);
         uint32_t st = cur_packed_state(s);
         if (ev->input == RESONA_INPUT_CUSTOMIZE) {
             st = ws_toggle_freeze(st);
@@ -1010,22 +1188,27 @@ void handle_input(AppState *s, const resona_event *ev)
         return;
     }
 
-    /* Page switching on SELECTOR click (outside Preset Load) */
+    /* Preset page: SELECTOR double-click loads & stays; single-click waits ~350 ms then advances. */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_SELECTOR) {
         if (s->page == PAGE_PRESETS) {
-            load_preset_slot(s, s->preset_cursor);
-        } else {
-            s->page = (s->page + 1u) % PAGE_COUNT;
-            s->cursor = 0u;
-            s->editing = 0;
-            s->accel.idle_frames = 999u;
+            uint32_t age = s->frame_count - s->sel_click_frame;
+            if (s->sel_click_pending && age >= 4u && age <= 11u) {
+                cancel_sel_click(s);
+                load_preset_slot(s, s->preset_cursor);
+            } else if (!s->sel_click_pending) {
+                s->sel_click_pending = 1u;
+                s->sel_click_frame = s->frame_count;
+            }
+            s->dirty = 1;
+            return;
         }
-        s->dirty = 1;
+        advance_page(s);
         return;
     }
 
     /* CUSTOMIZE click */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_CUSTOMIZE) {
+        cancel_sel_click(s);
         if (s->page == PAGE_PRESETS) {
             /* Direct overwrite (Guard 7 rejected!) then open rename editor */
             uint32_t slot = s->preset_cursor;
@@ -1050,23 +1233,42 @@ void handle_input(AppState *s, const resona_event *ev)
 
     /* Turns */
     if (ev->kind == RESONA_EVENT_TURN) {
-        if (s->page == PAGE_PRESETS) {
+        cancel_sel_click(s);
+        if (ev->input == RESONA_INPUT_SELECTOR && s->page == PAGE_PRESETS) {
             int p = (int)s->preset_cursor + ev->value;
-            if (p < 0) p = 0;
-            if (p >= (int)WIDESKY_PRESET_COUNT) p = (int)WIDESKY_PRESET_COUNT - 1;
-            s->preset_cursor = (uint32_t)p;
+            if (p >= (int)WIDESKY_PRESET_COUNT) {
+                s->page = PAGE_INFO;
+                s->cursor = 0u;
+            } else if (p < 0) {
+                s->page = PAGE_CTRLS;
+                s->cursor = WIDESKY_CTRL_PER_MACHINE - 1u;
+            } else {
+                s->preset_cursor = (uint32_t)p;
+            }
             s->dirty = 1;
             return;
         }
         if (ev->input == RESONA_INPUT_SELECTOR) {
             if (s->page == PAGE_INFO) {
                 s->page = (ev->value > 0) ? PAGE_CORE : PAGE_PRESETS;
+                s->cursor = 0u;
+                if (s->page == PAGE_PRESETS) s->preset_cursor = WIDESKY_PRESET_COUNT - 1u;
             } else {
                 int maxc = (s->page == PAGE_CORE) ? 7 : (int)WIDESKY_CTRL_PER_MACHINE;
                 int nc = (int)s->cursor + ev->value;
-                if (nc < 0) nc = 0;
-                if (nc >= maxc) nc = maxc - 1;
-                s->cursor = (uint32_t)nc;
+                if (nc >= maxc) {
+                    s->page = (s->page + 1u) % PAGE_COUNT;
+                    s->cursor = 0u;
+                    if (s->page == PAGE_PRESETS) s->preset_cursor = 0u;
+                } else if (nc < 0) {
+                    s->page = (s->page + PAGE_COUNT - 1u) % PAGE_COUNT;
+                    if (s->page == PAGE_CORE) s->cursor = 6u;
+                    else if (s->page == PAGE_CTRLS) s->cursor = WIDESKY_CTRL_PER_MACHINE - 1u;
+                    else if (s->page == PAGE_PRESETS) s->preset_cursor = WIDESKY_PRESET_COUNT - 1u;
+                    else s->cursor = 0u;
+                } else {
+                    s->cursor = (uint32_t)nc;
+                }
             }
             s->dirty = 1;
             return;
@@ -1152,6 +1354,20 @@ int app_init(void *state, const resona_platform *platform)
     s->preset_cursor = 0u;
     s->store_ok = 0;
     s->accel.idle_frames = 999u;
+    s->frame_count = 0u;
+    s->sel_click_pending = 0u;
+    s->sel_click_frame = 0u;
+    s->load_job_id = 0u;
+    s->load_attempts = 0u;
+    s->load_retry_frame = kLoadRetryDelayFrames;
+    s->fx_enabled = 0u;
+    s->fx_tripped = 0u;
+    s->pgm_enabled = 1u;
+    s->global_bypass = 0u;
+    s->push_ok_count = 0u;
+    s->push_fail_count = 0u;
+    s->last_push_rc = RESONA_OK;
+    s->dsp_load_pct = 0u;
 
     int32_t ch = 1;
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
@@ -1184,8 +1400,7 @@ int app_init(void *state, const resona_platform *platform)
         set_status(s, "STORE UNAVAILABLE");
     }
 
-    detect_module(s);
-    if (s->module_ok) push_all_live(s);
+    ensure_module_loaded(s);
     P->timer_start(1u, 250u, 0u);
     s->dirty = 1;
     P->log("WideSky Box App initialized");
@@ -1201,16 +1416,30 @@ void app_event(void *state, const resona_app_event *ev)
     } else if (ev->kind == RESONA_APP_EV_MIDI) {
         handle_midi(s, ev->u.midi.port, ev->u.midi.data, ev->u.midi.len);
     } else if (ev->kind == RESONA_APP_EV_CHANGED) {
-        if (ev->u.changed.what == RESONA_CHANGED_CHAIN || ev->u.changed.what == RESONA_CHANGED_PRESET) {
+        if (ev->u.changed.what == RESONA_CHANGED_PROGRAM_JOB) {
+            poll_load_job(s);
+            s->dirty = 1;
+        } else if (ev->u.changed.what == RESONA_CHANGED_CHAIN || ev->u.changed.what == RESONA_CHANGED_PRESET ||
+                   ev->u.changed.what == RESONA_CHANGED_EFFECT) {
+            int was_ok = s->module_ok;
             detect_module(s);
+            if (s->module_ok && !was_ok) push_all_live(s);
             s->dirty = 1;
         } else if (ev->u.changed.what == RESONA_CHANGED_GLOBAL) {
             int32_t ch = 0;
             if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
+            int32_t byp = 0;
+            if (P->setting_get(RESONA_SETTING_BYPASS, &byp) == RESONA_OK) s->global_bypass = byp ? 1u : 0u;
             s->dirty = 1;
         }
+    } else if (ev->kind == RESONA_APP_EV_AUDIO) {
+        int was_ok = s->module_ok;
+        detect_module(s);
+        if (s->module_ok && !was_ok) push_all_live(s);
+        s->dirty = 1;
     } else if (ev->kind == RESONA_APP_EV_TIMER) {
-        P->meters(&s->in_lvl, &s->out_lvl, &s->cpu_pct);
+        detect_module(s);
+        refresh_meters_and_load(s);
         s->dirty = 1;
     }
 }
@@ -1218,7 +1447,23 @@ void app_event(void *state, const resona_app_event *ev)
 void app_frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
-    s->last_frame_ms = ms;
+    (void)ms;
+    s->frame_count++;
+    if ((s->frame_count % 3u) == 0u) {
+        refresh_meters_and_load(s);
+    }
+    poll_load_job(s);
+    if (!s->module_ok && !s->load_job_id &&
+        s->load_attempts < kMaxLoadAttempts &&
+        s->frame_count >= s->load_retry_frame) {
+        ensure_module_loaded(s);
+    }
+    if (s->sel_click_pending && (s->frame_count - s->sel_click_frame) > 11u) {
+        cancel_sel_click(s);
+        if (s->page == PAGE_PRESETS && !s->renaming) {
+            advance_page(s);
+        }
+    }
     s->accel.idle_frames++;
     if (s->status_timer > 0u) {
         if (--s->status_timer == 0u) s->dirty = 1;
