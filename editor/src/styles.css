@@ -357,3 +357,32 @@ button.statusPad.connected {
   .typeGrid button { font-size: 10px; }
   .knobLabel { font-size: 9px; }
 }
+
+/* Landscape small-height only: compact one-screen pedal */
+@media (orientation: landscape) and (max-height: 560px) {
+  main { padding: 6px; gap: 10px; grid-template-columns: minmax(0, 1fr) 300px; }
+  .pedal { height: calc(100dvh - 12px); padding: 8px 12px; border-radius: 14px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+  .topRow { display: grid; grid-template-columns: 2fr repeat(3, 1fr); gap: 6px 10px; justify-items: center; align-items: center; flex-wrap: nowrap; }
+  .display { min-width: 0; width: 100%; height: min(54px, 15dvh); padding: 6px 14px; }
+  .display .machineName { font-size: min(24px, 6.5dvh); }
+  .display .decayReadout { font-size: min(15px, 4.2dvh); right: 12px; bottom: 5px; }
+  .midRow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 10px; justify-items: center; align-items: center; margin-top: 4px; }
+  .midRow .typeBox { grid-column: 1 / -1; width: 100%; }
+  .typeGrid { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+  .typeGrid button { min-height: min(24px, 6.5dvh); padding: 2px 4px; font-size: 10px; }
+  .typeLabel { display: none; }
+  .brand { grid-column: 2; grid-row: 2; text-align: center; font-size: min(24px, 6.5dvh); }
+  .midRow > .knobWrap:nth-child(3) { grid-column: 1; grid-row: 2; }
+  .midRow > .knobWrap:nth-child(4) { grid-column: 3; grid-row: 2; }
+  .ctrlRow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px 10px; justify-items: center; align-items: start; margin-top: 4px; }
+  .knobWrap { min-width: 0; width: 100%; }
+  .knob { width: min(40px, 11dvh); height: min(40px, 11dvh); }
+  .knobWrap.small .knob { width: min(34px, 9.5dvh); height: min(34px, 9.5dvh); }
+  .knobLabel { margin-top: 2px; font-size: 9px; }
+  .knobValue { font-size: 10px; margin-top: 0; }
+  .footRow { margin-top: 4px; padding: 0 40px; gap: 16px; }
+  .footUnit { gap: 2px; }
+  .led { width: 8px; height: 8px; }
+  .foot { width: min(36px, 10dvh); height: min(36px, 10dvh); font-size: 14px; }
+  .footLabel { font-size: 9px; }
+}
