@@ -36,7 +36,7 @@ const resona_param kParams[WIDESKY_MODULE_PARAMS] = {
     {"CTRL 3",    0.0f,   120.0f,   30.0f, ""},
     {"CTRL 4",    0.0f,   100.0f,   50.0f, ""},
     {"CTRL 5",    0.0f,   100.0f,   50.0f, ""},
-    {"STATE",     0.0f,     5.0f,    1.0f, ""}
+    {"STATE",     0.0f, WS_STATE_PACKED_MAX, 144881.0f, ""}
 };
 
 const char *const kMachineChoices[12] = {
@@ -101,6 +101,13 @@ float mod_get_param(const void *ptr, uint32_t idx)
 {
     const State *st = static_cast<const State *>(ptr);
     if (idx >= WIDESKY_MODULE_PARAMS) return 0.0f;
+    if (idx == WS_P_STATE) {
+        /* Decision 1: piggyback read-only limiter GR (0..0.90) as fractional tag (Loop+Tail pattern). */
+        float gr_frac = st->dsp.lim_gr * 0.90f;
+        if (gr_frac < 0.0f) gr_frac = 0.0f;
+        if (gr_frac > 0.90f) gr_frac = 0.90f;
+        return st->dsp.params[WS_P_STATE] + gr_frac;
+    }
     return st->dsp.params[idx];
 }
 

@@ -54,12 +54,27 @@ struct AccelState {
     uint32_t idle_frames;
 };
 
+static constexpr uint32_t kParticleCount = 1500u;
+static constexpr uint32_t kIdleVizMs     = 10000u;
+
+struct Particle {
+    int16_t  x_q4;       /* base pixel X * 16 (4..316) */
+    int16_t  spread_q4;  /* triangular vertical offset * 16 (less-thick middle row) */
+    uint16_t phase;      /* 0..65535 */
+    uint16_t drift;      /* 0..65535 */
+    uint8_t  col_idx;    /* 0=cyan, 1=white, 2=orange */
+    uint8_t  size;       /* 1 or 2 px fine dot */
+};
+
 struct ChunkAssembly {
     int      active;
     uint8_t  cmd;
     uint8_t  slot;
     uint8_t  has_mask;
     uint8_t  used;
+    uint8_t  lim_on;
+    uint8_t  lim_ceil;
+    uint8_t  lim_knee;
     char     name[WIDESKY_NAME_MAX];
     ws_snapshot snap;
 };
@@ -103,6 +118,13 @@ struct AppState {
     uint32_t      push_fail_count;
     int32_t       last_push_rc;
     uint8_t       in_lvl, out_lvl, cpu_pct, dsp_load_pct;
+    uint8_t       lim_gr_pct;
+    uint32_t      idle_ms;
+    uint32_t      viz_t_ms;
+    uint8_t       viz_active;
+    float         viz_hit;
+    int16_t       sin_lut[256];
+    Particle      particles[kParticleCount];
 };
 
 static constexpr uint8_t kMaxLoadAttempts = 3u;
@@ -285,12 +307,51 @@ void poll_load_job(AppState *s)
     }
 }
 
+void get_live_limiter(const AppState *s, uint8_t *on_out, uint8_t *ceil_out, uint8_t *knee_out)
+{
+    uint32_t r = s->store.header.reserved[0];
+    if ((r & (1u << 24)) == 0u) {
+        if (on_out)   *on_out   = (uint8_t)WS_LIM_DEFAULT_ON;
+        if (ceil_out) *ceil_out = (uint8_t)WS_LIM_DEFAULT_CEIL;
+        if (knee_out) *knee_out = (uint8_t)WS_LIM_DEFAULT_KNEE;
+        return;
+    }
+    uint8_t on = (uint8_t)(r & 1u);
+    uint8_t cl = (uint8_t)((r >> 8) & 0x7Fu);
+    uint8_t kn = (uint8_t)((r >> 16) & 0x7Fu);
+    if (cl < WS_LIM_CEIL_MIN) cl = (uint8_t)WS_LIM_CEIL_MIN;
+    if (cl > WS_LIM_CEIL_MAX) cl = (uint8_t)WS_LIM_CEIL_MAX;
+    if (kn > WS_LIM_KNEE_MAX) kn = (uint8_t)WS_LIM_KNEE_MAX;
+    if (on_out)   *on_out   = on;
+    if (ceil_out) *ceil_out = cl;
+    if (knee_out) *knee_out = kn;
+}
+
+void set_live_limiter(AppState *s, uint8_t on, uint8_t ceil_pct, uint8_t knee_pct)
+{
+    if (ceil_pct < WS_LIM_CEIL_MIN) ceil_pct = (uint8_t)WS_LIM_CEIL_MIN;
+    if (ceil_pct > WS_LIM_CEIL_MAX) ceil_pct = (uint8_t)WS_LIM_CEIL_MAX;
+    if (knee_pct > WS_LIM_KNEE_MAX) knee_pct = (uint8_t)WS_LIM_KNEE_MAX;
+    s->store.header.reserved[0] = ((uint32_t)(on ? 1u : 0u)) |
+                                  (((uint32_t)ceil_pct) << 8) |
+                                  (((uint32_t)knee_pct) << 16) |
+                                  (1u << 24);
+}
+
+uint32_t cur_packed_state_and_lim(const AppState *s)
+{
+    uint8_t lon = 1u, lc = 95u, lk = 70u;
+    get_live_limiter(s, &lon, &lc, &lk);
+    return ws_pack_state_lim(cur_packed_state(s), lon, lc, lk);
+}
+
 void refresh_meters_and_load(AppState *s)
 {
     uint8_t in_m = s->in_lvl;
     uint8_t out_m = s->out_lvl;
     uint8_t cpu_m = s->cpu_pct;
     uint8_t dsp_m = s->dsp_load_pct;
+    uint8_t gr_m  = s->lim_gr_pct;
     if (P->meters) {
         P->meters(&in_m, &out_m, &cpu_m);
     }
@@ -307,11 +368,25 @@ void refresh_meters_and_load(AppState *s)
     } else {
         dsp_m = cpu_m;
     }
-    if (in_m != s->in_lvl || out_m != s->out_lvl || cpu_m != s->cpu_pct || dsp_m != s->dsp_load_pct) {
+    /* Read limiter gain reduction piggybacked in fractional part of param 11 */
+    if (s->module_ok && P->program_effect_param_get) {
+        float pv = 0.0f;
+        if (P->program_effect_param_get(s->module_effect, WS_P_STATE, &pv) == RESONA_OK) {
+            float whole = (float)((uint32_t)ws_clampf(pv, 0.0f, WS_STATE_PACKED_MAX));
+            float frac = pv - whole;
+            if (frac < 0.0f) frac = 0.0f;
+            float gr = frac / 0.90f;
+            if (gr > 1.0f) gr = 1.0f;
+            gr_m = (uint8_t)(gr * 100.0f + 0.5f);
+        }
+    }
+    if (in_m != s->in_lvl || out_m != s->out_lvl || cpu_m != s->cpu_pct ||
+        dsp_m != s->dsp_load_pct || gr_m != s->lim_gr_pct) {
         s->in_lvl = in_m;
         s->out_lvl = out_m;
         s->cpu_pct = cpu_m;
         s->dsp_load_pct = dsp_m;
+        s->lim_gr_pct = gr_m;
         s->dirty = 1;
     }
 }
@@ -349,7 +424,7 @@ void push_all_live(AppState *s)
     for (uint32_t c = 0; c < WIDESKY_CTRL_PER_MACHINE; ++c) {
         push_param(s, WS_P_CTRL1 + c, s->store.live.ctrls[m * 5u + c]);
     }
-    push_param(s, WS_P_STATE, (float)cur_packed_state(s));
+    push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
 }
 
 /* Validate entire snapshot (Guard 4: reject invalid preset whole) */
@@ -398,6 +473,7 @@ int load_preset_slot(AppState *s, uint32_t slot)
         return WS_ERR_BAD_VALUE;
     }
     s->store.live = pr->snap;
+    set_live_limiter(s, pr->lim_on, pr->lim_ceil, pr->lim_knee);
     s->store.header.active_preset = (int32_t)slot;
     push_all_live(s);
     store_save(s);
@@ -490,7 +566,13 @@ void tx_preset_pair(AppState *s, uint32_t port, uint8_t seq, uint32_t slot)
     c0[3] = 2u;
     c0[4] = pr->used;
     for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) c0[5u + i] = (uint8_t)pr->name[i];
-    uint32_t off = 21u;
+    uint8_t lon = pr->lim_on ? 1u : 0u;
+    uint8_t lc  = (pr->lim_ceil >= WS_LIM_CEIL_MIN && pr->lim_ceil <= WS_LIM_CEIL_MAX) ? pr->lim_ceil : (uint8_t)WS_LIM_DEFAULT_CEIL;
+    uint8_t lk  = (pr->lim_knee <= WS_LIM_KNEE_MAX) ? pr->lim_knee : (uint8_t)WS_LIM_DEFAULT_KNEE;
+    c0[21] = lon;
+    c0[22] = lc;
+    c0[23] = lk;
+    uint32_t off = 24u;
     for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { ws_put_f32_le(c0 + off, pr->snap.core[i]); off += 4u; }
     for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { ws_put_f32_le(c0 + off, pr->snap.ctrls[i]); off += 4u; }
     send_sysex_raw(port, WS_CMD_PRESET_DATA, seq, c0, WS_PRESET_CHUNK0_RAW);
@@ -510,11 +592,16 @@ void tx_preset_pair(AppState *s, uint32_t port, uint8_t seq, uint32_t slot)
 
 void tx_live_pair(AppState *s, uint32_t port, uint8_t seq)
 {
+    uint8_t lon = 1u, lc = 95u, lk = 70u;
+    get_live_limiter(s, &lon, &lc, &lk);
     uint8_t c0[WS_LIVE_CHUNK0_RAW];
     c0[0] = 0u;
     c0[1] = 2u;
     c0[2] = (uint8_t)(s->store.header.active_preset < 0 ? 127 : s->store.header.active_preset);
-    uint32_t off = 3u;
+    c0[3] = lon;
+    c0[4] = lc;
+    c0[5] = lk;
+    uint32_t off = 6u;
     for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { ws_put_f32_le(c0 + off, s->store.live.core[i]); off += 4u; }
     for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { ws_put_f32_le(c0 + off, s->store.live.ctrls[i]); off += 4u; }
     send_sysex_raw(port, WS_CMD_LIVE_DATA, seq, c0, WS_LIVE_CHUNK0_RAW);
@@ -534,19 +621,24 @@ void tx_info(AppState *s, uint32_t port, uint8_t seq)
 {
     int32_t ch = 0;
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
-    uint8_t raw[12];
-    raw[0] = (uint8_t)WIDESKY_SCHEMA_VERSION;
-    raw[1] = (uint8_t)WIDESKY_PRESET_COUNT;
-    raw[2] = (uint8_t)(s->store.header.active_preset < 0 ? 127 : s->store.header.active_preset);
-    raw[3] = (uint8_t)(s->midi_channel & 0xFF); /* 0=omni, 1..16 */
-    raw[4] = (uint8_t)(s->module_ok ? 1u : 0u);
-    raw[5] = (uint8_t)(s->store_ok ? 1u : 0u);
-    raw[6] = (uint8_t)cur_packed_state(s);
-    raw[7] = 0u; /* limiter_enabled = 0 first run */
-    raw[8] = s->cpu_pct;
-    raw[9] = s->in_lvl;
+    uint8_t lon = 1u, lc = 95u, lk = 70u;
+    get_live_limiter(s, &lon, &lc, &lk);
+    uint8_t raw[15];
+    raw[0]  = (uint8_t)WIDESKY_SCHEMA_VERSION;
+    raw[1]  = (uint8_t)WIDESKY_PRESET_COUNT;
+    raw[2]  = (uint8_t)(s->store.header.active_preset < 0 ? 127 : s->store.header.active_preset);
+    raw[3]  = (uint8_t)(s->midi_channel & 0xFF); /* 0=All, 1..16 */
+    raw[4]  = (uint8_t)(s->module_ok ? 1u : 0u);
+    raw[5]  = (uint8_t)(s->store_ok ? 1u : 0u);
+    raw[6]  = (uint8_t)cur_packed_state(s);
+    raw[7]  = lon;
+    raw[8]  = s->dsp_load_pct;
+    raw[9]  = s->in_lvl;
     raw[10] = s->out_lvl;
     raw[11] = (uint8_t)(s->store_writes & 0xFFu);
+    raw[12] = lc;
+    raw[13] = lk;
+    raw[14] = s->lim_gr_pct;
     send_sysex_raw(port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
 }
 
@@ -606,7 +698,10 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 s->rx_preset.has_mask = 1u;
                 s->rx_preset.used = raw[4] ? 1u : 0u;
                 for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) s->rx_preset.name[i] = (char)raw[5u + i];
-                uint32_t off = 21u;
+                s->rx_preset.lim_on   = raw[21] ? 1u : 0u;
+                s->rx_preset.lim_ceil = (raw[22] >= WS_LIM_CEIL_MIN && raw[22] <= WS_LIM_CEIL_MAX) ? raw[22] : (uint8_t)WS_LIM_DEFAULT_CEIL;
+                s->rx_preset.lim_knee = (raw[23] <= WS_LIM_KNEE_MAX) ? raw[23] : (uint8_t)WS_LIM_DEFAULT_KNEE;
+                uint32_t off = 24u;
                 for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { s->rx_preset.snap.core[i] = ws_get_f32_le(raw + off); off += 4u; }
                 for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { s->rx_preset.snap.ctrls[i] = ws_get_f32_le(raw + off); off += 4u; }
                 send_ack(port, seq, cmd, WS_ERR_OK, slot, 0u);
@@ -633,7 +728,9 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 ws_preset_record *dst = &s->store.presets[slot];
                 dst->used = s->rx_preset.used;
                 for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) dst->name[i] = s->rx_preset.name[i];
-                dst->pad[0] = dst->pad[1] = dst->pad[2] = 0u;
+                dst->lim_on   = s->rx_preset.lim_on;
+                dst->lim_ceil = s->rx_preset.lim_ceil;
+                dst->lim_knee = s->rx_preset.lim_knee;
                 dst->snap = s->rx_preset.snap;
                 if (store_save(s) != RESONA_OK) {
                     send_ack(port, seq, cmd, WS_ERR_STORAGE, slot, 1u);
@@ -651,7 +748,10 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             if (ccnt != 2u || cidx >= 2u) { send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, cidx); break; }
             if (cidx == 0u && raw_len == WS_LIVE_CHUNK0_RAW) {
                 s->rx_live.active = 1; s->rx_live.has_mask = 1u;
-                uint32_t off = 3u;
+                s->rx_live.lim_on   = raw[3] ? 1u : 0u;
+                s->rx_live.lim_ceil = (raw[4] >= WS_LIM_CEIL_MIN && raw[4] <= WS_LIM_CEIL_MAX) ? raw[4] : (uint8_t)WS_LIM_DEFAULT_CEIL;
+                s->rx_live.lim_knee = (raw[5] <= WS_LIM_KNEE_MAX) ? raw[5] : (uint8_t)WS_LIM_DEFAULT_KNEE;
+                uint32_t off = 6u;
                 for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { s->rx_live.snap.core[i] = ws_get_f32_le(raw + off); off += 4u; }
                 for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { s->rx_live.snap.ctrls[i] = ws_get_f32_le(raw + off); off += 4u; }
                 send_ack(port, seq, cmd, WS_ERR_OK, 0u, 0u);
@@ -667,6 +767,7 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                     break;
                 }
                 s->store.live = s->rx_live.snap;
+                set_live_limiter(s, s->rx_live.lim_on, s->rx_live.lim_ceil, s->rx_live.lim_knee);
                 push_all_live(s);
                 store_save(s);
                 send_ack(port, seq, cmd, WS_ERR_OK, 0u, 1u);
@@ -715,7 +816,7 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 int clamped = 0;
                 uint32_t st = ws_normalize_state((uint32_t)(ws_clampf(v, 0.0f, 7.0f) + 0.5f), &clamped);
                 s->store.live.core[WS_CORE_STATE] = (float)st;
-                push_param(s, WS_P_STATE, (float)st);
+                push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
                 store_save(s);
             }
             /* Read back true clamped value in reply */
@@ -736,9 +837,23 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             int clamped = 0;
             uint32_t st = ws_normalize_state(raw[0], &clamped);
             s->store.live.core[WS_CORE_STATE] = (float)st;
-            push_param(s, WS_P_STATE, (float)st);
+            push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
             store_save(s);
             send_ack(port, seq, cmd, WS_ERR_OK, (uint8_t)st, (uint8_t)clamped);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_SET_LIMITER: {
+            if (raw_len < 3u) { send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u); break; }
+            uint8_t lon = raw[0] ? 1u : 0u;
+            uint8_t lc  = raw[1] < WS_LIM_CEIL_MIN ? (uint8_t)WS_LIM_CEIL_MIN : (raw[1] > WS_LIM_CEIL_MAX ? (uint8_t)WS_LIM_CEIL_MAX : raw[1]);
+            uint8_t lk  = raw[2] > WS_LIM_KNEE_MAX ? (uint8_t)WS_LIM_KNEE_MAX : raw[2];
+            set_live_limiter(s, lon, lc, lk);
+            push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
+            store_save(s);
+            send_ack(port, seq, cmd, WS_ERR_OK, lon, lc);
+            tx_info(s, port, seq);
             s->dirty = 1;
             break;
         }
@@ -936,7 +1051,7 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 if (val >= 64u) st = (st & ~WS_STATE_INFINITE) | WS_STATE_FREEZE;
                 else            st &= ~WS_STATE_FREEZE;
                 s->store.live.core[WS_CORE_STATE] = (float)st;
-                push_param(s, WS_P_STATE, (float)st);
+                push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
                 store_save(s);
                 break;
             }
@@ -945,7 +1060,7 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 if (val >= 64u) st = (st & ~WS_STATE_FREEZE) | WS_STATE_INFINITE;
                 else            st &= ~WS_STATE_INFINITE;
                 s->store.live.core[WS_CORE_STATE] = (float)st;
-                push_param(s, WS_P_STATE, (float)st);
+                push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
                 store_save(s);
                 break;
             }
@@ -1126,11 +1241,15 @@ void draw_screen(AppState *s)
         P->format(line, sizeof(line), "Store: %u / 4096 B  (%s)", (unsigned)sizeof(ws_store_blob),
                   s->store_ok ? "OK" : "READ ERR");
         ui->text(ui->ctx, 10, 68, 1, s->store_ok ? kColText : kColWarn, line);
-        if (s->midi_channel == 0) P->format(line, sizeof(line), "Global MIDI Ch: Omni (0)");
+        if (s->midi_channel == 0) P->format(line, sizeof(line), "Global MIDI Ch: All");
         else P->format(line, sizeof(line), "Global MIDI Ch: %d", (int)s->midi_channel);
         ui->text(ui->ctx, 10, 86, 1, kColText, line);
-        P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
-                  (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
+        uint8_t lon = 1u, lc = 95u, lk = 70u;
+        get_live_limiter(s, &lon, &lc, &lk);
+        if (lon) P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:%u%%",
+                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl, (unsigned)s->lim_gr_pct);
+        else     P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
+                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
         ui->text(ui->ctx, 10, 104, 1, kColMuted, line);
         ui->text(ui->ctx, 10, 122, 1, kColMuted, "PRESETS: SEL 1x:NEXT  2x:LOAD  CUS:SAVE");
     }
@@ -1155,7 +1274,7 @@ void handle_input(AppState *s, const resona_event *ev)
             set_status(s, (st & WS_STATE_INFINITE) ? "INFINITE ON" : "INFINITE RELEASED");
         }
         s->store.live.core[WS_CORE_STATE] = (float)st;
-        push_param(s, WS_P_STATE, (float)st);
+        push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
         store_save(s);
         s->dirty = 1;
         return;
@@ -1214,6 +1333,7 @@ void handle_input(AppState *s, const resona_event *ev)
             uint32_t slot = s->preset_cursor;
             ws_preset_record *pr = &s->store.presets[slot];
             pr->used = 1u;
+            get_live_limiter(s, &pr->lim_on, &pr->lim_ceil, &pr->lim_knee);
             pr->snap = s->store.live;
             s->store.header.active_preset = (int32_t)slot;
             store_save(s);
@@ -1317,7 +1437,7 @@ void handle_input(AppState *s, const resona_event *ev)
                 case 6: {
                     uint32_t st = cur_packed_state(s) ^ WS_STATE_REVERB_ON;
                     s->store.live.core[WS_CORE_STATE] = (float)st;
-                    push_param(s, WS_P_STATE, (float)st);
+                    push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
                     store_save(s);
                     break;
                 }
@@ -1344,6 +1464,98 @@ void handle_input(AppState *s, const resona_event *ev)
     }
 }
 
+void init_particles(AppState *s)
+{
+    for (uint32_t i = 0; i < 256u; ++i) {
+        s->sin_lut[i] = (int16_t)(resona_sinf((float)i * (2.0f * RESONA_PI / 256.0f)) * 1024.0f);
+    }
+    uint32_t rng = 0x57534B59u;
+    auto next_r = [&rng]() -> uint32_t {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        return rng;
+    };
+    for (uint32_t i = 0; i < kParticleCount; ++i) {
+        Particle &p = s->particles[i];
+        int32_t x = 4 + (int32_t)(next_r() % 312u);
+        /* Triangular horizontal band matching examples/particle-visualizer.html (no spiral) */
+        int32_t r1 = (int32_t)(next_r() & 255u);
+        int32_t r2 = (int32_t)(next_r() & 255u);
+        int32_t r3 = (int32_t)(next_r() & 255u);
+        /* Less-thick middle row: range roughly [-16..+16] px at rest */
+        int32_t spr = ((r1 + r2 + r3 - 384) * 16) / 384; /* px */
+        p.x_q4      = (int16_t)(x * 16);
+        p.spread_q4 = (int16_t)(spr * 16);
+        p.phase     = (uint16_t)(next_r() & 0xFFFFu);
+        p.drift     = (uint16_t)(next_r() & 0xFFFFu);
+        p.col_idx   = (i % 17u == 0u) ? 2u : ((i % 7u == 0u) ? 1u : 0u);
+        p.size      = ((next_r() & 7u) == 0u) ? 2u : 1u;
+    }
+}
+
+void draw_visualizer(AppState *s)
+{
+    static constexpr uint16_t kVizBg   = RESONA_RGB(5, 7, 13);
+    static constexpr uint16_t kColCyan = RESONA_RGB(125, 211, 252);
+    static constexpr uint16_t kColWht  = RESONA_RGB(229, 237, 247);
+    static constexpr uint16_t kColOrg  = RESONA_RGB(251, 146, 60);
+    static constexpr uint16_t kColLbl  = RESONA_RGB(203, 213, 225);
+
+    uint16_t *px = nullptr;
+    uint32_t stride = 320u;
+    resona_ui *ui = P->screen_begin(&px, &stride);
+    if (!px || !ui) return;
+
+    /* Clear full framebuffer directly (zero draw-call overhead for 1500 fine particles) */
+    for (uint32_t y = 0u; y < 172u; ++y) {
+        uint16_t *row = px + y * stride;
+        for (uint32_t x = 0u; x < 320u; ++x) row[x] = kVizBg;
+    }
+
+    float decay_ms = ws_clampf(s->store.live.core[WS_P_DECAY], 133.0f, 50000.0f);
+    float decay_norm = ws_clampf((resona_log2f(decay_ms) - resona_log2f(133.0f)) /
+                                 (resona_log2f(50000.0f) - resona_log2f(133.0f)), 0.0f, 1.0f);
+    float target_hit = (float)s->out_lvl / 9.0f;
+    s->viz_hit += (target_hit - s->viz_hit) * (target_hit > s->viz_hit ? 0.35f : 0.08f);
+    float hit = s->viz_hit;
+
+    /* Constant slow movement + synchronized vibration + wider spread when reverb is longer */
+    int32_t travel = (int32_t)(2.0f + hit * (8.0f + 16.0f * decay_norm));
+    int32_t away_q8 = (int32_t)((1.0f + hit * (0.9f + 2.2f * decay_norm)) * 256.0f);
+    int32_t vib_amp_x = (int32_t)(hit * (3.0f + 5.0f * decay_norm));
+    int32_t vib_amp_y = (int32_t)(hit * (3.0f + 6.0f * decay_norm));
+    uint32_t t = s->viz_t_ms;
+    uint32_t tslow_x = t / 18u;
+    uint32_t tslow_y = t / 24u;
+    uint32_t tvib_x  = (t * 9u) / 4u;
+    uint32_t tvib_y  = (t * 11u) / 4u;
+
+    for (uint32_t i = 0u; i < kParticleCount; ++i) {
+        const Particle &p = s->particles[i];
+        int32_t sx = (s->sin_lut[(tslow_x + (p.drift >> 8)) & 255u] * travel) >> 10;
+        int32_t sy = (s->sin_lut[(tslow_y + (p.phase >> 8) + 64u) & 255u] * travel) >> 11;
+        int32_t vx = vib_amp_x ? ((s->sin_lut[(tvib_x + (p.phase >> 8)) & 255u] * vib_amp_x) >> 10) : 0;
+        int32_t vy = vib_amp_y ? ((s->sin_lut[(tvib_y + (p.drift >> 8) + 64u) & 255u] * vib_amp_y) >> 10) : 0;
+        int32_t px_x = (p.x_q4 >> 4) + sx + vx;
+        int32_t px_y = 86 + (((int32_t)p.spread_q4 * away_q8) >> 12) + sy + vy;
+        if (px_x >= 0 && px_x < 320 && px_y >= 0 && px_y < 172) {
+            uint16_t col = (p.col_idx == 2u) ? kColOrg : (p.col_idx == 1u ? kColWht : kColCyan);
+            px[(uint32_t)px_y * stride + (uint32_t)px_x] = col;
+            if (p.size > 1u && px_x + 1 < 320 && px_y + 1 < 172) {
+                px[(uint32_t)px_y * stride + (uint32_t)(px_x + 1)] = col;
+                px[(uint32_t)(px_y + 1) * stride + (uint32_t)px_x] = col;
+            }
+        }
+    }
+    char lbl[40];
+    uint32_t m = cur_machine(s);
+    P->format(lbl, sizeof(lbl), "WIDESKY %s", kWsMachines[m].name);
+    ui->text(ui->ctx, 10, 156, 1, kColLbl, lbl);
+    P->screen_present(0, 0, 320, 172);
+    s->dirty = 0;
+}
+
 /* ---- Platform Callbacks --------------------------------------------------- */
 int app_init(void *state, const resona_platform *platform)
 {
@@ -1368,6 +1580,12 @@ int app_init(void *state, const resona_platform *platform)
     s->push_fail_count = 0u;
     s->last_push_rc = RESONA_OK;
     s->dsp_load_pct = 0u;
+    s->lim_gr_pct = 0u;
+    s->idle_ms = 0u;
+    s->viz_t_ms = 0u;
+    s->viz_active = 0u;
+    s->viz_hit = 0.0f;
+    init_particles(s);
 
     int32_t ch = 1;
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
@@ -1381,6 +1599,15 @@ int app_init(void *state, const resona_platform *platform)
             s->store.header.preset_count == WIDESKY_PRESET_COUNT &&
             s->store.header.crc32 == store_crc(&s->store)) {
             s->store_ok = 1;
+            /* Upgrade older store blobs seamlessly without wiping presets: fill default limiter */
+            if ((s->store.header.reserved[0] & (1u << 24)) == 0u) {
+                set_live_limiter(s, (uint8_t)WS_LIM_DEFAULT_ON, (uint8_t)WS_LIM_DEFAULT_CEIL, (uint8_t)WS_LIM_DEFAULT_KNEE);
+                for (uint32_t i = 0u; i < WIDESKY_PRESET_COUNT; ++i) {
+                    s->store.presets[i].lim_on   = (uint8_t)WS_LIM_DEFAULT_ON;
+                    s->store.presets[i].lim_ceil = (uint8_t)WS_LIM_DEFAULT_CEIL;
+                    s->store.presets[i].lim_knee = (uint8_t)WS_LIM_DEFAULT_KNEE;
+                }
+            }
             /* Guard 12: boot releases Freeze & Infinite, preserves Reverb ON/OFF + live + 12 presets */
             s->store.live.core[WS_CORE_STATE] = (float)(cur_packed_state(s) & WS_STATE_REVERB_ON);
         } else if (s->store.header.magic == 0u || s->store.header.magic == 0xFFFFFFFFu) {
@@ -1412,6 +1639,13 @@ void app_event(void *state, const resona_app_event *ev)
     AppState *s = static_cast<AppState *>(state);
     if (!ev) return;
     if (ev->kind == RESONA_APP_EV_INPUT) {
+        s->idle_ms = 0u;
+        if (s->viz_active) {
+            /* Wake on SELECTOR or CUSTOMIZE; consume wake gesture so no unintended edit/save runs */
+            s->viz_active = 0u;
+            s->dirty = 1;
+            return;
+        }
         handle_input(s, &ev->u.input);
     } else if (ev->kind == RESONA_APP_EV_MIDI) {
         handle_midi(s, ev->u.midi.port, ev->u.midi.data, ev->u.midi.len);
@@ -1447,8 +1681,9 @@ void app_event(void *state, const resona_app_event *ev)
 void app_frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
-    (void)ms;
+    uint32_t dt = (ms > 0u && ms <= 500u) ? ms : 33u;
     s->frame_count++;
+    s->viz_t_ms += dt;
     if ((s->frame_count % 3u) == 0u) {
         refresh_meters_and_load(s);
     }
@@ -1468,7 +1703,19 @@ void app_frame(void *state, uint32_t ms)
     if (s->status_timer > 0u) {
         if (--s->status_timer == 0u) s->dirty = 1;
     }
-    if (s->dirty) draw_screen(s);
+    if (!s->renaming) {
+        if (!s->viz_active) {
+            s->idle_ms += dt;
+            if (s->idle_ms >= kIdleVizMs) {
+                s->viz_active = 1u;
+                s->dirty = 1;
+            }
+        }
+    } else {
+        s->idle_ms = 0u;
+    }
+    if (s->viz_active) draw_visualizer(s);
+    else if (s->dirty) draw_screen(s);
 }
 
 const resona_app kApp = {

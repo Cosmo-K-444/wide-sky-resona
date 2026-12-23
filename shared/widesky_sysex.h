@@ -58,6 +58,7 @@ enum {
     WS_CMD_GET_INFO    = 0x0D, /* Req: empty; returns schema, count, active, midi_ch, diag */
     WS_CMD_SET_MIDI_CH = 0x0E, /* Req: [channel 0..16] (0=omni); writes global setting */
     WS_CMD_SET_STATE   = 0x0F, /* Req: [packed_state 0..5] (reverb/freeze/infinite) */
+    WS_CMD_SET_LIMITER = 0x10, /* Req: [lim_on 0/1, lim_ceil 50..100, lim_knee 0..100] */
 
     /* Replies (Box App -> Web Editor) */
     WS_CMD_ACK         = 0x40, /* [orig_cmd, err_code, detail0, detail1] */
@@ -82,23 +83,24 @@ enum {
     WS_ERR_BAD_MIDI_CH  = 0x0B  /* Channel > 16 */
 };
 
-/* ---- Preset Chunk Sizing (2 chunks per 287 B preset) ---------------------- */
+/* ---- Preset Chunk Sizing (2 chunks per preset, incl. 3-byte limiter) ------- */
 /* Chunk 0 raw: [slot(1), total(1), chunk_idx(1), chunk_cnt(1), used(1), name(16),
- *               core[7](28), ctrls[0..27](112)] = 161 bytes raw -> 184 enc + 11 = 195 B!
+ *               lim_on(1), lim_ceil(1), lim_knee(1), core[7](28), ctrls[0..27](112)]
+ *               = 164 bytes raw -> 188 enc + 11 = 199 B (<= 256 B!)
  * Chunk 1 raw: [slot(1), total(1), chunk_idx(1), chunk_cnt(1),
  *               ctrls[28..59](128)] = 132 bytes raw -> 151 enc + 11 = 162 B! */
 #define WS_PRESET_CHUNK0_CTRLS 28u
 #define WS_PRESET_CHUNK1_CTRLS 32u
-#define WS_PRESET_CHUNK0_RAW   (5u + 16u + 7u * 4u + WS_PRESET_CHUNK0_CTRLS * 4u) /* 161 */
-#define WS_PRESET_CHUNK1_RAW   (4u + WS_PRESET_CHUNK1_CTRLS * 4u)                 /* 132 */
+#define WS_PRESET_CHUNK0_RAW   (5u + 16u + 3u + 7u * 4u + WS_PRESET_CHUNK0_CTRLS * 4u) /* 164 */
+#define WS_PRESET_CHUNK1_RAW   (4u + WS_PRESET_CHUNK1_CTRLS * 4u)                      /* 132 */
 
 /* Live Chunk Sizing:
- * Chunk 0 raw: [chunk_idx(1), chunk_cnt(1), active_enc(1),
- *               core[7](28), ctrls[0..27](112)] = 143 bytes raw -> 164 enc + 11 = 175 B!
+ * Chunk 0 raw: [chunk_idx(1), chunk_cnt(1), active_enc(1), lim_on(1), lim_ceil(1), lim_knee(1),
+ *               core[7](28), ctrls[0..27](112)] = 146 bytes raw -> 167 enc + 11 = 178 B!
  * Chunk 1 raw: [chunk_idx(1), chunk_cnt(1),
  *               ctrls[28..59](128)] = 130 bytes raw -> 149 enc + 11 = 160 B! */
-#define WS_LIVE_CHUNK0_RAW     (3u + 7u * 4u + WS_PRESET_CHUNK0_CTRLS * 4u)       /* 143 */
-#define WS_LIVE_CHUNK1_RAW     (2u + WS_PRESET_CHUNK1_CTRLS * 4u)                 /* 130 */
+#define WS_LIVE_CHUNK0_RAW     (3u + 3u + 7u * 4u + WS_PRESET_CHUNK0_CTRLS * 4u)       /* 146 */
+#define WS_LIVE_CHUNK1_RAW     (2u + WS_PRESET_CHUNK1_CTRLS * 4u)                      /* 130 */
 
 /* ---- 8-in-7 Encoding / Decoding (all payload bytes guaranteed <= 0x7F) ---- */
 static inline uint32_t ws_7bit_encoded_len(uint32_t raw_len)

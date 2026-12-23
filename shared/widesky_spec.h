@@ -22,7 +22,7 @@ extern "C" {
 #define WIDESKY_APP_ID           "com.cosmo.widesky.app"
 #define WIDESKY_BACKUP_OPEN      "WIDESKY_BACKUP_BEGIN"
 #define WIDESKY_BACKUP_CLOSE     "WIDESKY_BACKUP_END"
-#define WIDESKY_BACKUP_VERSION   1u
+#define WIDESKY_BACKUP_VERSION   2u  /* v2 adds per-preset lim=on,ceil,knee (imports v1) */
 
 /* ---- Counts --------------------------------------------------------------- */
 #define WIDESKY_MACHINE_COUNT    12u
@@ -48,8 +48,54 @@ enum {
     WS_P_CTRL3     = 8,  /* envelope 0..120 */
     WS_P_CTRL4     = 9,  /* envelope 0..100 */
     WS_P_CTRL5     = 10, /* envelope 0..100 */
-    WS_P_STATE     = 11  /* packed: bit0=reverb_on, bit1=freeze, bit2=infinite (0..5 valid) */
+    WS_P_STATE     = 11  /* packed 18-bit: bits0..2=reverb/freeze/inf, bit3=lim_on, bits4..10=ceil(50..100), bits11..17=knee(0..100) */
 };
+
+/* ---- Limiter Defaults & Packed Parameter 11 Helpers (Decision 1 + 2) ------ */
+#define WS_LIM_DEFAULT_ON    0u
+#define WS_LIM_DEFAULT_CEIL  95u
+#define WS_LIM_DEFAULT_KNEE  70u
+#define WS_LIM_CEIL_MIN      50u
+#define WS_LIM_CEIL_MAX      100u
+#define WS_LIM_KNEE_MIN      0u
+#define WS_LIM_KNEE_MAX      100u
+#define WS_STATE_PACKED_MAX  262143.0f /* (1<<18) - 1, exact inside float32 */
+
+static inline uint32_t ws_pack_state_lim(uint32_t state3, uint32_t lim_on,
+                                         uint32_t ceil_pct, uint32_t knee_pct)
+{
+    uint32_t s3 = state3 & 7u;
+    if ((s3 & 2u) && (s3 & 4u)) s3 &= ~4u; /* Freeze wins */
+    uint32_t on = lim_on ? 1u : 0u;
+    if (ceil_pct < WS_LIM_CEIL_MIN) ceil_pct = WS_LIM_CEIL_MIN;
+    if (ceil_pct > WS_LIM_CEIL_MAX) ceil_pct = WS_LIM_CEIL_MAX;
+    if (knee_pct > WS_LIM_KNEE_MAX) knee_pct = WS_LIM_KNEE_MAX;
+    return s3 | (on << 3) | ((ceil_pct & 0x7Fu) << 4) | ((knee_pct & 0x7Fu) << 11);
+}
+
+static inline void ws_unpack_state_lim(uint32_t packed, uint32_t *state3,
+                                       uint32_t *lim_on, uint32_t *ceil_pct, uint32_t *knee_pct)
+{
+    uint32_t s3 = packed & 7u;
+    if ((s3 & 2u) && (s3 & 4u)) s3 &= ~4u;
+    if (state3) *state3 = s3;
+    if (packed < 8u) {
+        /* Legacy 0..5 caller: keep default limiter values */
+        if (lim_on)   *lim_on   = WS_LIM_DEFAULT_ON;
+        if (ceil_pct) *ceil_pct = WS_LIM_DEFAULT_CEIL;
+        if (knee_pct) *knee_pct = WS_LIM_DEFAULT_KNEE;
+        return;
+    }
+    uint32_t on = (packed >> 3) & 1u;
+    uint32_t cl = (packed >> 4) & 0x7Fu;
+    uint32_t kn = (packed >> 11) & 0x7Fu;
+    if (cl < WS_LIM_CEIL_MIN) cl = WS_LIM_CEIL_MIN;
+    if (cl > WS_LIM_CEIL_MAX) cl = WS_LIM_CEIL_MAX;
+    if (kn > WS_LIM_KNEE_MAX) kn = WS_LIM_KNEE_MAX;
+    if (lim_on)   *lim_on   = on;
+    if (ceil_pct) *ceil_pct = cl;
+    if (knee_pct) *knee_pct = kn;
+}
 
 /* ---- Packed State Bitfield (Blocker 1 + Detail 2) ------------------------- */
 #define WS_STATE_REVERB_ON  0x1u
@@ -443,9 +489,11 @@ typedef struct ws_snapshot {
 typedef struct ws_preset_record {
     uint8_t used;
     char name[WIDESKY_NAME_MAX];        /* 16 chars, no NUL required inside record */
-    uint8_t pad[3];                     /* align float[] to 4 bytes */
+    uint8_t lim_on;                     /* reuses former pad[0]: 0/1 (default 0) */
+    uint8_t lim_ceil;                   /* reuses former pad[1]: 50..100 (default 95) */
+    uint8_t lim_knee;                   /* reuses former pad[2]: 0..100 (default 70) */
     ws_snapshot snap;                   /* 268 bytes */
-} ws_preset_record;                     /* 288 bytes */
+} ws_preset_record;                     /* 288 bytes (0 extra bytes!) */
 
 typedef struct ws_store_header {
     uint32_t magic;                     /* WIDESKY_STORE_MAGIC */
@@ -453,7 +501,7 @@ typedef struct ws_store_header {
     uint32_t preset_count;              /* 12 */
     int32_t  active_preset;             /* 0..11 or -1 */
     uint32_t flags;                     /* bit0 = initialized */
-    uint32_t reserved[2];
+    uint32_t reserved[2];               /* reserved[0]: live lim_on|(ceil<<8)|(knee<<16)|(1<<24) */
     uint32_t crc32;                     /* CRC32 of bytes after header (live + presets) */
 } ws_store_header;                      /* 32 bytes */
 
@@ -501,7 +549,9 @@ static inline void ws_build_factory_preset(uint32_t slot, ws_preset_record *out)
     if (slot >= WIDESKY_PRESET_COUNT || !out) return;
     const ws_machine_spec *ms = &kWsMachines[slot];
     out->used = 1u;
-    out->pad[0] = out->pad[1] = out->pad[2] = 0u;
+    out->lim_on   = (uint8_t)WS_LIM_DEFAULT_ON;
+    out->lim_ceil = (uint8_t)WS_LIM_DEFAULT_CEIL;
+    out->lim_knee = (uint8_t)WS_LIM_DEFAULT_KNEE;
     /* Copy full machine name padded with NUL */
     uint32_t i = 0;
     while (i < WIDESKY_NAME_MAX && ms->name[i] != '\0') { out->name[i] = ms->name[i]; ++i; }

@@ -103,7 +103,7 @@ static constexpr float kCalibratedWetTrim[WIDESKY_MACHINE_COUNT] = {
     1.34f, /* Swell       (start 1.05) */
     1.26f, /* Bloom       (start 1.05) */
     2.35f, /* Cloud       (start 1.10) */
-    4.76f, /* Chorale     (start 1.00) */
+    4.046f, /* Chorale     (4.76 * 0.85 = 4.046) */
     1.65f, /* Shimmer     (start 0.95) */
     0.64f, /* Magneto     (start 1.00) */
     0.25f, /* Nonlinear   (start 1.00) */
@@ -135,16 +135,26 @@ static inline float ws_soft_bound_wet(float x, uint32_t *hit_count)
     return x < 0.0f ? -s : s;
 }
 
-/* Wet-path soft-knee limiter (Guard 1, ceiling 0.95, knee 0.70; DISABLED first run!) */
-static inline float ws_wet_limiter(float x, int enabled, uint32_t *lim_hits, uint32_t *over95_hits)
+/* Wet-path soft-knee limiter (dynamic per-preset ceiling/knee, default ON 95%/70%) */
+static inline float ws_wet_limiter(float x, int enabled, float ceiling, float knee,
+                                   uint32_t *lim_hits, uint32_t *over95_hits, float *gr_out)
 {
     float ax = x < 0.0f ? -x : x;
+    float c = ws_clampf(ceiling, 0.50f, 1.00f);
+    float k = ws_clampf(knee, 0.0f, c);
     if (ax > WS_LIMITER_CEILING && over95_hits) (*over95_hits)++;
-    if (!enabled || ax <= WS_LIMITER_KNEE) return x;
+    if (!enabled || ax <= k) return x;
     if (lim_hits) (*lim_hits)++;
-    float span = WS_LIMITER_CEILING - WS_LIMITER_KNEE; /* 0.25 */
-    float norm = (ax - WS_LIMITER_KNEE) / span;
-    float y = WS_LIMITER_KNEE + span * fast_tanh_approx(norm);
+    float span = c - k;
+    float y = c;
+    if (span > 0.005f) {
+        float norm = (ax - k) / span;
+        y = k + span * fast_tanh_approx(norm);
+    }
+    if (gr_out && ax > 1e-6f) {
+        float gr = 1.0f - (y / ax);
+        if (gr > *gr_out) *gr_out = gr;
+    }
     return x < 0.0f ? -y : y;
 }
 
@@ -164,7 +174,10 @@ struct DspState {
     uint32_t machine;
     uint32_t target_machine;
     uint32_t packed_state;
-    int      limiter_enabled; /* Guard 1: 0 (OFF) for first run! */
+    int      limiter_enabled; /* Decision 2: default ON (1), Ceiling 95%, Knee 70% */
+    float    lim_ceiling;
+    float    lim_knee;
+    float    lim_gr;          /* Peak/decaying wet gain reduction 0..1 for Hit meter readback */
 
     /* Diagnostics (readback for build/hardware report) */
     uint32_t wet_bound_hits;
@@ -410,7 +423,10 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     s.arena = arena;
     s.aux = aux;
 
-    s.limiter_enabled = 0; /* Guard 1: DISABLED on first run! */
+    s.limiter_enabled = (int)WS_LIM_DEFAULT_ON; /* Guard 1: default OFF */
+    s.lim_ceiling = (float)WS_LIM_DEFAULT_CEIL * 0.01f;
+    s.lim_knee = (float)WS_LIM_DEFAULT_KNEE * 0.01f;
+    s.lim_gr = 0.0f;
     s.wet_bound_hits = 0u;
     s.limiter_hits = 0u;
     s.clip_over_95_hits = 0u;
@@ -440,7 +456,10 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
         s.ctrl[i] = kWsMachines[0].ctrls[i].def_val;
         s.params[WS_P_CTRL1 + i] = s.ctrl[i];
     }
-    s.params[WS_P_STATE] = (float)WS_STATE_REVERB_ON;
+    s.params[WS_P_STATE] = (float)ws_pack_state_lim(WS_STATE_REVERB_ON,
+                                                    WS_LIM_DEFAULT_ON,
+                                                    WS_LIM_DEFAULT_CEIL,
+                                                    WS_LIM_DEFAULT_KNEE);
 
     s.s_mix = s.params[WS_P_MIX];
     s.s_damp = kWsMachines[0].damp_balanced;
@@ -516,10 +535,21 @@ static inline void dsp_set_param(DspState &s, uint32_t idx, float val)
         return;
     }
     if (idx == WS_P_STATE) {
-        int clamped = 0;
-        uint32_t raw = (uint32_t)(ws_clampf(val, 0.0f, 7.0f) + 0.5f);
-        s.packed_state = ws_normalize_state(raw, &clamped);
-        s.params[WS_P_STATE] = (float)s.packed_state;
+        /* Truncate any fractional GR tag before unpacking 18-bit integer state+limiter. */
+        uint32_t raw = (uint32_t)ws_clampf(val, 0.0f, WS_STATE_PACKED_MAX);
+        uint32_t s3 = 1u, lon = WS_LIM_DEFAULT_ON, lc = WS_LIM_DEFAULT_CEIL, lk = WS_LIM_DEFAULT_KNEE;
+        ws_unpack_state_lim(raw, &s3, &lon, &lc, &lk);
+        s.packed_state = s3;
+        if (raw >= 8u) {
+            s.limiter_enabled = (int)lon;
+            s.lim_ceiling = (float)lc * 0.01f;
+            s.lim_knee = (float)lk * 0.01f;
+        } else {
+            lon = (uint32_t)(s.limiter_enabled ? 1u : 0u);
+            lc = (uint32_t)(s.lim_ceiling * 100.0f + 0.5f);
+            lk = (uint32_t)(s.lim_knee * 100.0f + 0.5f);
+        }
+        s.params[WS_P_STATE] = (float)ws_pack_state_lim(s.packed_state, lon, lc, lk);
         return;
     }
 }
@@ -1187,8 +1217,10 @@ static inline void dsp_process(DspState &s, const float *in, float *out, uint32_
         float aw = wet < 0.0f ? -wet : wet;
         if (aw > s.wet_peak) s.wet_peak = aw;
 
-        /* Guard 1: wet-path limiter (DISABLED first run; logs >0.95 clipping!) */
-        wet = ws_wet_limiter(wet, s.limiter_enabled, &s.limiter_hits, &s.clip_over_95_hits);
+        /* Dynamic wet-path limiter (default ON 95%/70%; tracks GR 0..1 for Hit meter) */
+        s.lim_gr *= 0.9992f;
+        wet = ws_wet_limiter(wet, s.limiter_enabled, s.lim_ceiling, s.lim_knee,
+                             &s.limiter_hits, &s.clip_over_95_hits, &s.lim_gr);
 
         /* Blocker 6 Q1: mix knob travel law (dry untouched by wet bypass/fade) */
         float dry_g = 1.0f, wet_g = 0.0f;

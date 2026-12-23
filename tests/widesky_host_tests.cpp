@@ -116,7 +116,16 @@ int main()
     check(st == 1u, "Freeze toggle releases -> 1");
     int clamped = 0;
     check(ws_normalize_state(6u, &clamped) == 2u && clamped == 1, "State 6 normalized -> 2 (Freeze wins)");
-    check(ws_normalize_state(7u, &clamped) == 3u && clamped == 1, "State 7 normalized -> 3 (Freeze wins)");
+    /* 2b. Packed Limiter + State 18-bit Roundtrip (Decision 1 + 2) */
+    uint32_t pk_lim = ws_pack_state_lim(WS_STATE_REVERB_ON | WS_STATE_FREEZE, 1u, 95u, 70u);
+    float pk_f = (float)pk_lim;
+    uint32_t us3 = 0, ulon = 0, ulc = 0, ulk = 0;
+    ws_unpack_state_lim((uint32_t)pk_f, &us3, &ulon, &ulc, &ulk);
+    check(us3 == 3u && ulon == 1u && ulc == 95u && ulk == 70u, "Packed 18-bit state+limiter exact in float32");
+    uint32_t pk_lim2 = ws_pack_state_lim(1u, 0u, 60u, 25u);
+    ws_unpack_state_lim((uint32_t)(float)pk_lim2, &us3, &ulon, &ulc, &ulk);
+    check(us3 == 1u && ulon == 0u && ulc == 60u && ulk == 25u, "Packed limiter OFF/60/25 exact");
+    check(std::fabs(widesky::kCalibratedWetTrim[WS_M_CHORALE] - 4.046f) < 1e-5f, "Chorale trim scaled to 4.046 (4.76 * 0.85)");
 
     /* 3. Mix Law (Blocker 6 Q1) */
     float dg, wg;
@@ -204,7 +213,9 @@ int main()
     float rms_list[12];
     for (uint32_t m = 0; m < WIDESKY_MACHINE_COUNT; ++m) {
         widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
-        check(dsp.limiter_enabled == 0, "Guard 1 limiter disabled first run");
+        check(dsp.limiter_enabled == 0, "Limiter default OFF (Guard 1: 95%/70%)");
+        check(std::fabs(dsp.lim_ceiling - 0.95f) < 1e-5f && std::fabs(dsp.lim_knee - 0.70f) < 1e-5f,
+              "Limiter default ceiling 95%, knee 70%");
         widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)m);
         float dtarget = ws_clampf(2500.0f, kWsMachines[m].decay_min_ms, kWsMachines[m].decay_max_ms);
         widesky::dsp_set_param(dsp, WS_P_DECAY, dtarget);
@@ -292,14 +303,15 @@ int main()
                     cloud_tests[t] * 0.001f, fb_min, fb_max, pk, nans, est_rt60);
     }
 
-    /* 9. Limiter-Disabled Clipping Observation (hot 0.95 sine burst) */
-    std::printf("\n[Limiter-Disabled Clipping Observation + Note RMS (0.95 peak 220Hz 0.5s burst, mix=75%% equal)]\n");
+    /* 9. Wet-Path Limiter Default OFF (Guard 1: 95%/70%) + Note RMS (hot 0.95 sine burst) */
+    std::printf("\n[Note RMS & Limiter Disabled Clipping Obs (default OFF, 0.95 peak 220Hz 0.5s burst)]\n");
     int hot_len = (int)(sr * 0.5f);
     std::vector<float> hot_in(hot_len, 0.0f), hot_out(hot_len, 0.0f);
     for (int i = 0; i < hot_len; ++i) hot_in[i] = 0.95f * std::sin(2.0f * 3.14159265f * 220.0f * i / sr);
     float burst_rms[12];
     for (uint32_t m = 0; m < WIDESKY_MACHINE_COUNT; ++m) {
         widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+        if (m == 0u) check(dsp.limiter_enabled == 0, "Note burst starts with limiter default OFF");
         widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)m);
         widesky::dsp_set_param(dsp, WS_P_MIX, 100.0f);
         widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
@@ -310,12 +322,32 @@ int main()
         }
         double s2 = 0.0; for (float x : hot_out) s2 += (double)x * x;
         burst_rms[m] = 10.0f * std::log10((float)(s2 / hot_len) + 1e-20f);
-        std::printf("  %-12s note_RMS=%6.2fdB, wet_peak=%.3f, >0.95_hits=%u, bound_±2.0_hits=%u, lim_hits=%u (OFF)\n",
-                    kWsMachines[m].name, burst_rms[m], dsp.wet_peak, dsp.clip_over_95_hits, dsp.wet_bound_hits, dsp.limiter_hits);
+        std::printf("  %-12s note_RMS=%6.2fdB, wet_peak=%.3f, >0.95_hits=%u, bound_±2.0_hits=%u, lim_hits=%u, gr=%.2f%%\n",
+                    kWsMachines[m].name, burst_rms[m], dsp.wet_peak, dsp.clip_over_95_hits, dsp.wet_bound_hits,
+                    dsp.limiter_hits, dsp.lim_gr * 100.0f);
+        check(dsp.limiter_hits == 0u && dsp.lim_gr == 0.0f, "Limiter OFF records 0 lim_hits & 0 GR");
     }
     float bmin = 1e9f, bmax = -1e9f;
     for (int m = 0; m < 12; ++m) { if (burst_rms[m] < bmin) bmin = burst_rms[m]; if (burst_rms[m] > bmax) bmax = burst_rms[m]; }
-    std::printf("  [Note Burst Spread] min=%.2f dB, max=%.2f dB, spread=%.2f dB\n", bmin, bmax, bmax - bmin);
+    std::printf("  [Note Burst Spread (Lim OFF)] min=%.2f dB, max=%.2f dB, spread=%.2f dB (Chorale=%.2f dB vs avg-ex=%.2f dB)\n",
+                bmin, bmax, bmax - bmin, burst_rms[WS_M_CHORALE],
+                [&](){ float s = 0.0f; for (int m = 0; m < 12; ++m) if (m != (int)WS_M_CHORALE) s += burst_rms[m]; return s / 11.0f; }());
+
+    /* 9b. Wet-Path Limiter Explicitly Enabled (ON 95%/70%) verification on Plate */
+    widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+    widesky::dsp_set_param(dsp, WS_P_STATE, (float)ws_pack_state_lim(WS_STATE_REVERB_ON, 1u, 95u, 70u));
+    widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)WS_M_PLATE);
+    widesky::dsp_set_param(dsp, WS_P_MIX, 100.0f);
+    widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
+    dsp.s_mix = 100.0f; dsp.s_predelay_smp = 0.0f; dsp.fading = 0;
+    widesky::dsp_clear_buffers(dsp);
+    for (int pos = 0; pos < hot_len; pos += 64) {
+        widesky::dsp_process(dsp, hot_in.data() + pos, hot_out.data() + pos, (uint32_t)std::min(64, hot_len - pos));
+    }
+    check(dsp.limiter_enabled == 1 && dsp.limiter_hits > 0u && dsp.lim_gr > 0.0f,
+          "Plate engages wet limiter & reports GR when enabled");
+    std::printf("  [Plate Lim ON 95%%/70%%] wet_peak=%.3f, >0.95_hits=%u, bound_±2.0_hits=%u, lim_hits=%u, gr=%.2f%%\n",
+                dsp.wet_peak, dsp.clip_over_95_hits, dsp.wet_bound_hits, dsp.limiter_hits, dsp.lim_gr * 100.0f);
 
     /* 10. Bounded Machine-Switch Test: Room -> Chorale -> Cloud -> Magneto -> Reflections */
     std::printf("\n[Bounded Incremental Machine-Switch Test]\n");
