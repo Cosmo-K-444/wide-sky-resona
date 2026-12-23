@@ -2,7 +2,7 @@
 
 Product name: WideSky. Repository name: wide-sky-resona. Private repository. Personal use only, no distribution.
 
-Status: design only. No build yet.
+Status: v0.1.0 built and host-verified (no hardware install, commit, or push yet). See Section 12 and docs/BUILD_REPORT_0.1.0.md.
 
 ## 1. Purpose
 
@@ -134,8 +134,8 @@ Each decision is explained one at a time, with buttons, before any build.
 10. Knob acceleration: decided. Included, because long decay ranges need it. Exact step sizes and tier thresholds are stated in approved numbers. Hardware feel is judged by hand after install.
 11. Presets: decided, then superseded by decision 12. Rename editor included, maximum 16 characters, alphabets, numbers, space, hyphen, underscore, and plus, no overwrite warning by explicit decision. Factory presets: one per machine, twelve in total, exact revised values recorded in approved numbers.
 12. Preset route and memory: decided. Internal presets inside WideSky. One copy always loaded. Switching writes new knob values into the running copy, with no second copy and no memory peak. Stated costs, accepted by the owner: internal presets live in App storage of about 4 kilobytes, which caps preset count; survival across Box App change is unproven; no proven backup route exists for App-internal storage; factory restore clears App storage. Internal preset count is twelve by explicit Detail 1 decision 23 Dec 2026, superseding fifty. Every preset stores all sixty remembered per-machine values plus current values exactly, no rounding.
-13. Internal preset count: decided. Fifty internal presets, matching Box slot count, MIDI program change 0 to 49.
-14. Companion web editor: decided, added to combined scope of next build. A web editor mainly for changing settings on a large screen: live settings and preset values, plus list, rename, reorder, copy, delete, back up, and restore internal presets. Transport: MIDI system-exclusive messages over USB and Bluetooth between web editor and Box App, following the proven community pattern of internal named presets edited from a computer. Backup behaviour is approved, hardware proof with WideSky itself is reported plainly in build report. Web editor source lives inside the private wide-sky-resona repository, one version number, protocol kept in step. Web editor runs separately in a computer browser, never from the Box App. No server is needed for personal use.
+13. Internal preset count: superseded by Detail 1 decision 23 Dec 2026 (item 49 below). Twelve internal presets, MIDI program change 0 to 11 (12 to 127 ignored with plain message).
+14. Companion web editor: decided, added to combined scope of next build. A web editor mainly for changing settings on a large screen: live settings and preset values, plus list, rename, reorder, copy, delete, back up, and restore internal presets. Transport: MIDI system-exclusive messages over USB and Bluetooth between web editor and Box App, following the proven community pattern of internal named presets edited from a computer. Backup behaviour is approved, hardware proof with WideSky itself is reported plainly in build report. Web editor source lives inside the private wide-sky-resona repository, one version number, protocol kept in step. Web editor runs separately in a computer browser, never from the Box App. USB Web MIDI needs no server; direct Web Bluetooth requires `http://localhost` (tiny `editor/serve.py` included) or HTTPS.
 
 ## 10. Build gate
 
@@ -260,3 +260,79 @@ Each decision is explained one at a time, with buttons, before any build.
 48. Blocker 6 Question 11 noted 23 Dec 2026: Item 1 machine defaults and Item 7 revised factory presets both stand. Manual machine switch loads Item 7 pre-delay only, plus remembered per-machine control values per Question 3 decision. Preset load loads stored values exactly.
 49. Detail 1 decision option A approved 23 Dec 2026, superseding fifty preset scope: twelve internal presets total. Every preset stores all sixty remembered per-machine values plus current values exactly, no rounding. Twelve factory presets fill all slots, zero empty slots, saving overwrites directly with no warning per Guard 7 decision, rename editor follows. MIDI program change 0-11 loads presets 1-12, program change 12-127 ignored with plain message per Guard 11. Web editor count, backup count, Guard 9 count checking use twelve. Builder confirms exact byte layout and storage total in build report.
 50. Detail 2 decision option A approved 23 Dec 2026: freeze and infinite mutually exclusive. Activating freeze releases infinite, activating infinite releases freeze, only one held state at any moment. Screen and web editor show one true held state. Boot starts both released per Guard 12.
+
+## 12. Build v0.1.0 Exact Implementation & Protocol Reference
+
+Source report: `docs/BUILD_REPORT_0.1.0.md`. Build date: 23 Dec 2026. No hardware install, commit, or push performed.
+
+### 12.1 Built RBX1 Artifacts
+- Sound Module: `module/build/com-cosmo-widesky-reverb.rpk` (21,392 B; ABI 2; 19,896 B code, 193 relocations, 612 B fast SRAM state, 672 KB PSRAM across 3 buffers: 288 KB pre-delay, 320 KB shared tank/delay arena, 64 KB aux/ER/diffuser/shimmer/reverse/fade).
+- Box App: `app/build/com-cosmo-widesky-app.rpk` (18,404 B; Platform API 1; 17,616 B image, 16 B bss, 164 relocations, 0 constructors, 4,492 B state).
+- Companion Web Editor: `editor/index.html`, `editor/app.js`, `editor/serve.py` (`http://127.0.0.1:8765/`).
+
+### 12.2 Packed Parameter 12 (Index 11, `STATE`) — Blocker 1 + Detail 2
+Valid mutually exclusive values (parameter `STATE`, `0..5`):
+- `0`: Reverb OFF, Freeze OFF, Infinite OFF
+- `1`: Reverb ON, Freeze OFF, Infinite OFF (default)
+- `2`: Reverb OFF, Freeze ON, Infinite OFF
+- `3`: Reverb ON, Freeze ON, Infinite OFF
+- `4`: Reverb OFF, Freeze OFF, Infinite ON
+- `5`: Reverb ON, Freeze OFF, Infinite ON
+- `6` and `7` (both Freeze and Infinite set): forbidden; stored preset load rejects whole (Guard 4), live clamps by clearing Infinite bit so Freeze takes precedence. Boot clears Freeze and Infinite bits, preserving Reverb ON/OFF (Guard 12).
+
+### 12.3 Exact `app_store` Byte Layout (Detail 1)
+- `ws_store_header`: 32 B (magic `0x57534B59`, version `1`, count `12`, active `-1..11`, flags, reserved[2], IEEE CRC-32)
+- `live` (`ws_snapshot`: 7 core `float32` + 60 per-machine `float32`): 268 B (remembered per-machine live values = 240 B)
+- `presets[12]` (`12 × 288 B`: `1 B used` + `16 B name` + `3 B pad` + `268 B snapshot`): 3,456 B
+- Total: **3,756 / 4,096 B** (340 B spare). Note: `ws_snapshot.core[6]` holds the packed state (distinct from module parameter index `11`).
+
+### 12.4 SysEx Protocol (`shared/widesky_sysex.h`) — Blocker 4
+- Opening mark: `F0 7D 57 53` (`"WS"`, avoiding platform-reserved `F0 7D 4E 43`).
+- Frame layout: `[F0, 7D, 57, 53, ver(01), cmd, seq, len_hi, len_lo, 8-in-7 payload..., xor_chk(&7F), F7]`.
+- Encoding: 8-in-7 packed payload (every payload byte `0..127`). Checksum: XOR of bytes `[4..9+enc_len-1]` masked with `0x7F`.
+- Timeout: 2,000 ms per message, no automatic retry. All frames strictly `< 256 B`.
+- Commands: `0x01 READ_ALL`, `0x02 READ_ONE`, `0x03 WRITE_ONE`, `0x04 WRITE_ALL`, `0x05 RENAME`, `0x06 DELETE`, `0x07 REORDER`, `0x08 READ_LIVE`, `0x09 WRITE_LIVE`, `0x0A LIVE_PARAM`, `0x0B LOAD_PRESET`, `0x0C COPY_PRESET`, `0x0D GET_INFO`, `0x0E SET_MIDI_CH`, `0x0F SET_STATE`.
+- Replies: `0x40 ACK`, `0x41 PRESET_DATA`, `0x42 LIVE_DATA`, `0x43 INFO_DATA`.
+- Error codes (`ACK[1]`): `0x00 OK`, `0x01 BAD_FRAME`, `0x02 BAD_CHECKSUM`, `0x03 BAD_CMD`, `0x04 BAD_SLOT`, `0x05 BAD_CHUNK`, `0x06 BAD_NAME`, `0x07 BAD_VALUE`, `0x08 STORAGE`, `0x09 MODULE`, `0x0A BUSY`, `0x0B BAD_MIDI_CH`.
+- Measured frame sizes: `preset_c0 = 195 B`, `preset_c1 = 162 B`, `live_c0 = 175 B`, `live_c1 = 160 B`, `live_param = 17 B`.
+
+### 12.5 MIDI CC21 & CC22 Curved Scaling — Blocker 6 Q5
+- CC22 Pre-delay (`0–1500 ms`): `1500 * (cc / 127)^2` — `cc0 = 0.00 ms (+0.09)`, `cc64 = 380.93 ms (+11.81)`, `cc127 = 1500.00 ms (+23.53)`.
+- CC21 Decay (`[min, max]` ms): `min * (max / min)^(cc / 127)`:
+  - Room `200.0 (+4.8) | 905.0 (+21.1) | 4000.0 (+93.3)`
+  - Hall/Swell/Bloom/Chorale/Shimmer `500.0 (+12.7) | 2480.3 (+61.3) | 12000.0 (+296.6)`
+  - Plate `500.0 (+11.9) | 2262.6 (+52.7) | 10000.0 (+233.1)`
+  - Spring `800.0 (+16.1) | 2856.7 (+56.3) | 10000.0 (+196.9)`
+  - Cloud `1000.0 (+31.3) | 7180.8 (+217.8) | 50000.0 (+1516.7)`
+  - Magneto `200.0 (+3.2) | 552.1 (+8.7) | 1500.0 (+23.6)`
+  - Nonlinear `50.0 (+1.5) | 320.9 (+9.2) | 2000.0 (+57.3)`
+  - Reflections `133.0 (+1.2) | 231.7 (+2.0) | 400.0 (+3.5)`
+
+### 12.6 Offline Model Verification Summary
+- Host tests (`tests/widesky_host_tests.cpp`): **85 passed, 0 failed**.
+- SDK stress checks (`resona-lab check module`): **41 / 41 passed, 0 failed** (including `deterministic after reset`).
+- App preview (`resona-lab app preview`): **320×172 PNG rendered, 0 unsupported calls**.
+- Web editor syntax (`node --check editor/app.js`): **passed**. Capture `.wav` files in repository: **0**.
+- Calibrated wet trims (0.5 s 220 Hz burst, **0.28 dB spread**, `-16.12` to `-15.84 dB`): Room `0.26`, Hall `0.95`, Plate `0.22`, Spring `0.92`, Swell `1.34`, Bloom `1.26`, Cloud `2.35`, Chorale `4.76`, Shimmer `1.65`, Magneto `0.64`, Nonlinear `0.25`, Reflections `0.68`.
+- Guard 1 (limiter OFF first run) pre-trim wet clipping on 0.95 peak burst: Room `1.216` (`4,396` >0.95 hits), Plate `1.495` (`5,672` hits), Nonlinear `1.270` (`3,930` hits); all machines `0` Guard 2 (`±2.0`) hits.
+- Cloud offline RT60 probe (Tone 100%, `g ≤ 0.97998`, 0 NaN/Inf): `12 s → 10.69 s`, `20 s → 17.66 s`, `35 s → 28.08 s`, `50 s → 31.22 s` wideband est. RT60.
+
+### 12.7 Pending Hardware Proof (Gate 3 — Not Yet Tested)
+- On-device RBX1 CPU budget, live PSRAM/SRAM admission, Cloud hardware decay reach beyond 20 s toward 50 s, limiter-disabled hardware clipping listening test, USB & Bluetooth editor links separately, Route A preset slot switching, knob accelerator feel, and ear-judged matched loudness.
+- Install requires a separate go-ahead with the exact target preset slot number stated plainly beforehand.
+
+## 13. Hardware faults, research, next build scope
+
+51. Logged hardware fault 23 Dec 2026, WideSky 0.1.0 installed slot 50 second pedal, log only, not built: in the preset page, SELECTOR click both loads the preset and moves to the next page. One click must do one action only. Fix direction needs owner decision before any build.
+52. Owner correction 23 Dec 2026: CUSTOMIZE click is save on preset page, cannot be used for load. Option B withdrawn. Remaining fix direction: SELECTOR click loads and stays on preset page, second SELECTOR click moves to next page. Log only until owner confirms and gives build go-ahead.
+53. Owner question 23 Dec 2026, question only, log only: can double click SELECTOR load preset on preset page. Feasibility and timing consequence explained in chat. No decision recorded yet.
+54. Decision option A approved 23 Dec 2026: on preset page, double click SELECTOR loads preset and stays on preset page. Single click SELECTOR moves to next page after short double-click wait, about 350 ms. CUSTOMIZE click remains save. Logged for next build, not built, build needs separate go-ahead.
+55. Logged hardware fault 23 Dec 2026, WideSky 0.1.0 slot 50 second pedal, log only: all machines sound the same and no reverb heard. Diagnosis read-only first, no build without go-ahead.
+56. Screen evidence 23 Dec 2026 photo: WIDESKY CLOUD, ON, P06, 0 percent meter, MACHINE CLOUD, DECAY 5.0 S, PRE-DELAY 750 MS, MIX 40 percent, TONE 50 percent, MODULATION 30 percent, REVERB ON, LIM 0. Values sensible and wet should be audible, so fault sits in audio path or parameter delivery, not user settings. Log only.
+57. Owner question 23 Dec 2026, question only, log only: can build a sound module and use web editor to change settings. Answer in chat: yes with Box App bridge, module alone cannot receive editor messages directly.
+58. Owner question 23 Dec 2026, question only, log only: can load and change to other box app in pedal. Answer in chat: yes by installing other App over USB, one App at a time, no on-pedal switcher, WideSky internal preset survival across App change unproven.
+59. Research 23 Dec 2026: changing firmware to run two Box Apps or interchange Apps on pedal. Conclusion: no documented route, firmware signed and closed, one App replaces interface and restarts Box. Workarounds: one combined App containing both modes, Sound Modules inside factory or RBOX95 chain, USB install and reboot interchange, two pedals. Log only.
+60. Correction research 23 Dec 2026: Isamu ITG Effect Series video shows 5 pedals in 1 pedal cycling Drop, Whammy, Harmonizer, Feedbacker, then reboot screen before Strobo Tuner. Evidence fits combined launcher App with modes plus reboot interchange for tuner, not two separate Box Apps running together. Earlier conclusion stands with this example added.
+61. Future build idea logged 23 Dec 2026, log only, no build authorised: new Box App that can load WideSky Sound Module and a few other Sound Modules in a chain. Scope, module list, chain order, storage, editor and naming undecided.
+62. Next build scope decision 23 Dec 2026 Option A: next build fixes both hardware faults only, with hardware proof of audible reverb and preset double-click behaviour. Web editor USB/Bluetooth proof excluded from next build by owner choice. No build authorised until literal go-ahead naming builder and exact build action.
+
