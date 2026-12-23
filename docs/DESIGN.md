@@ -545,3 +545,41 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 
 - Logged items stay pending until removal, completion, or scope change is explicitly approved; no logged item is dropped silently.
 - No build, commit, push, package, install, or merge for the next build list is authorised by this document update alone.
+
+
+## Logged items and hardware testing results, 24 December 2026
+
+Latest build tested: items 1-14 and 16-18, item 15 removed, commit `ab4c780`.
+
+### Walkthrough results
+
+- Item 1 editor pedal face colour: pass. Bright cyan-blue `#19b8d6` to `#0789b8`, dark display, no green panel, no button word wrapping inside a word.
+- Item 2 Bluetooth disconnect after Read All: failed, known Resona Box issue, cannot fix for now. Bluetooth MIDI disconnects after about 29 seconds with Windows OS-level connection, LiteAmp editor, and macOS, tested on two Resona Boxes on firmware 1.06. Platform or firmware-level issue, not WideSky-only and not single-box hardware.
+- Item 3 wet volume: pass, exact 100% wet match not confirmed by ear.
+- Item 4 pedal input lag: failed in some types. Input lag still noticeable in some reverb types after optimization; exact types not yet named. Optimization in latest build removed software float division in fractional delay read and cached modulation LFO values once per audio block; chain audio on second pedal dropped from 60.5% to 36.6% of the 80% budget.
+- Item 5 type switch residual: partial. Residual tail does not drop, but a click remains when switched.
+- Item 6 Swell bell shape: pass. Smooth rise, rounded peak, natural decay, no rapid drop after peak.
+- Item 7 Bloom bell shape: pass. Smooth rise, rounded peak, natural decay, no rapid drop after peak.
+- Item 8 limiter: failed. No difference with or without limiter; Hit meter stays at 0% and never hits at 50% ceiling.
+- Item 9 Reverb off fade: failed partial. No immediate cutoff, but rapid drop remains and depends on tail length. Next build direction is dynamic fade time based on tail length instead of fixed time.
+- Item 10 Shimmer pitch steps: pass. Full order -12, -7, -5, -3, 0, +3, +5, +7, +12; -3 and +3 sound correct.
+- Item 11 Shimmer Pitch mouse wheel: pass with caveat. One notch moves one step with no wrap-around, but wheel sensitivity is too fast.
+- Item 12 every stepped knob mouse wheel: pass with caveat. Slight wheel move changes value from one end to the other, too fast. Same caveat applies to Shimmer Pitch. Next build direction is slower stepped-knob wheel sensitivity, one deliberate notch equals one step.
+- Item 13 Freeze and Infinite mutually exclusive: partial, previous logged bugs stand. Freeze blocks dry signal until released. With Infinite sustaining, turning Freeze on keeps Infinite behaviour on while indicator shows Freeze on and Infinite off, and dry signal is silenced.
+- Item 14 Plate feedback: pass. No runaway feedback at factory decay and maximum 10 second decay; tail decays cleanly to silence.
+- Item 15 future chain Box App: removed, not pending.
+- Item 16 Bluetooth knob stutter: blocked by known Bluetooth platform issue, no Bluetooth knob test recorded as pass.
+- Item 17 Infinite off fade: pass, with dynamic timing based on tail length logged for next build.
+- Item 18 editor log bottom: pass. Log stays pinned to bottom, latest entry fully visible without manual scrolling.
+
+### New logged items
+
+- Editor mouseover tooltip for each knob, using the long control explanations already built.
+- Freeze bug: sustained reverb freezes, but dry signal is blocked from then on until Freeze is released. Expected behaviour is Freeze holds the tail while new dry input continues.
+- Infinite to Freeze bug: Infinite behaviour stays on while indicator shows Freeze on and Infinite off, and dry signal is silenced.
+- Dynamic fade timing based on tail length for Reverb off and Infinite off, instead of fixed time.
+- Slower stepped-knob mouse wheel sensitivity for Shimmer Pitch, Nonlinear Shape, Magneto Heads, and every stepped knob.
+- Small screen and mobile phone editor optimization, with phone layout and touch knob proof. Current editor has mobile viewport and one-column layout below 980 pixels, but no phone-specific breakpoint or phone proof recorded.
+- Dedicated ringing feedback filter investigation, analysis only. Current WideSky has no dedicated ringing notch filter; prevention is feedback clamp 0.98 normally and Plate 0.93, damping low-pass inside the feedback loop, Plate DC blocker, and soft tanh loop limiting.
+- Editor buttons different from approved mockup. Approved direction is MPC Sample reference picture shape and colour with dark background, no bracket text, no green panel, and no wrapping inside words. Latest editor buttons are generic dark rectangles, background `#1f2631`, corner radius 6 pixels, blue hover border, and orange on-state glow. Repository mockup example is a text list, not the visual reference, so exact approved button visual must be taken from the approved mockup reference before any fix.
+- LiteAmp 1.3.2 Box App was installed on the firmware 1.06 box that had received WideSky `ab4c780`, replacing WideSky as active App on that box. Optional bundled NAM and Cab IR models were not installed.
