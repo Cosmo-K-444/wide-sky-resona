@@ -386,3 +386,12 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 
 - Future Box App loading WideSky Sound Module and a few other Sound Modules in a chain remains logged only.
 - Module list, order, storage, editor, MIDI, and naming remain undecided.
+
+## Sound working, 2026-12-23
+
+- Hardware sound working reported 2026-12-23 20:27 SGT.
+- Fixed module installed slot 50: asset id 96, CRC32 1974187855, bytes 21968, running true, active preset 49, parameter count 12.
+- Chain audio 58.0% of 80% budget after install.
+- Clean build root cause: project untrusted; fix was resona-lab trust allow module --acknowledge-native-code.
+- Import root cause: PowerShell stripped JSON quotes; Creator Lab error key must be a string at line 1 column 2; fix was escaped JSON quotes.
+
