@@ -203,3 +203,12 @@ Build times, early energy, T-20dB, and spectral centroid shifts match distinct m
 Nothing has been installed on hardware, committed, or pushed. To proceed to hardware testing on the second Resona pedal, confirm:
 1. Exact **target preset slot number** (1–50) for Route A install of `com-cosmo-widesky-reverb.rpk`.
 2. Separate **install go-ahead** for module + Box App.
+
+## Update 2026-12-23 22:54 SGT
+
+- Items 2, 3, 4, 5, 6, 7, 9, 10, 12 fix build commit: `68d87199a1602597a764ec38489150f626945e4d` on public GitHub repo main, no new branch, no merge for that commit.
+- Installed module slot 50: asset id 98, CRC32 434789972, 23,312 bytes, running true, parameter count 12.
+- Installed Box App verified running: WideSky 0.1.0 on firmware 1.05; chain audio 60.5% of 80% budget.
+- Hardware fixed: popping noise gone; knob stutter gone for USB.
+- Hardware not fixed: Bluetooth disconnect and knob stutter, wet volume about 50% of full dry at 100% wet, remaining input lag, type switch abrupt cutoff, Swell and Bloom sawtooth peak drop, limiter no Hit and no on/off difference at 50%, Reverb off and Infinite off fades abrupt, editor log not staying at bottom.
+- Full logged items, analysis, editor changes, and next build list items 1 to 18 are recorded in `docs/DESIGN.md` under "Logged items and analysis update 2026-12-23 22:54 SGT".

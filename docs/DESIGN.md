@@ -470,3 +470,78 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 - Plate feedback: proven hardware fault, Plate tank feedback, decay mapping, diffusion, bandwidth, or trim too high and self-oscillates. Logged, not in chosen next build scope.
 - Log bottom: editor log does not stay pinned to bottom, latest Bluetooth disconnect entry cut off. New entries must auto-scroll and latest entry fully visible.
 
+## Logged items and analysis update 2026-12-23 22:54 SGT
+
+### Installed build status
+
+- Items 2, 3, 4, 5, 6, 7, 9, 10, 12 fix build was committed and pushed to public GitHub repo main as commit `68d87199a1602597a764ec38489150f626945e4d`.
+- No new branch was created, no merge was done for that commit, and author and committer were CosmoK with the correct noreply email.
+- Module was installed to slot 50 on the second Resona pedal: asset id 98, CRC32 434789972, 23,312 bytes, running true, parameter count 12.
+- Box App was installed and verified running: WideSky 0.1.0 on firmware 1.05.
+- Chain audio after install was 60.5% of the 80% budget.
+- Preset slot 49 zero-based showed WideSky Reverb, enabled true, effect count 1, parameter count 12.
+- No pre-commit guard is to be added to prompts or build flow without specific approval.
+
+### Hardware results after install
+
+- Popping noise is gone.
+- Knob stutter is gone for USB, but Bluetooth still stutters.
+- Bluetooth still disconnects with the latest editor after Read All completes, followed by GET_INFO cmd=0xd timeout.
+- Wet signal volume drops by a lot: at 100% wet mix, output volume is about 50% of full dry.
+- Pedal input lag remains and needs more optimizations.
+- Switching reverb types still cuts off abruptly; changing type must not cut off residual signal and sound.
+- Swell build-up time is okay, but once it peaks it drops off very rapidly.
+- Bloom has the same rapid drop after peak.
+- Swell and Bloom envelopes should be a bell shape, not sawtooth: smooth rise, rounded peak, smooth fall.
+- Limiter still does not work: at 50% ceiling there is no Hit meter movement, and limiter on and off make no difference.
+- Freeze behaviour is correct: frozen reverb holds and new signal plays dry over it, because new input does not enter the frozen tank.
+- Infinite is different from Freeze: new signal should keep feeding the reverb with infinite decay.
+- Reverb off fade does not cut off immediately, but still needs more delay before silence and is still abrupt.
+- Infinite off fade is still abrupt and needs a longer smoother fade to silence.
+- Freeze off fade has not been reported yet, so it is not claimed fixed.
+- Editor log still does not stay at the bottom with the latest entry visible.
+
+### Analysis
+
+- Bluetooth analysis: editor polling, continuation header, pacing, and flash-save debounce fixes did not cure the disconnect or Bluetooth knob stutter, so remaining causes include Box App Bluetooth reply path, firmware Bluetooth timeout, visualizer or audio load, flash save still blocking, and GET_INFO reply size and pacing.
+- Wet level analysis: wet path gain, machine trim, mix law, soft bound, or limiter placement is losing about half the level, so wet-only output should match full dry level without clipping.
+- Limiter analysis: with wet output at about 50% of full dry, wet signal is already at or below the 50% ceiling, so the limiter has nothing to limit, on and off sound the same, and the Hit meter registers nothing.
+- Wet level and limiter must be fixed together: raising wet level will push wet peaks into the limiter, then limiter and Hit meter must show real gain reduction at 50% ceiling, including firmware fractional gain-reduction readback through `WS_P_STATE`.
+- Input lag analysis: host dry latency of 0 samples did not cure hardware lag, so remaining lag is platform buffering, DSP load, visualizer load, Bluetooth load, flash save, or wet processing cost delaying audio blocks.
+- Type switch analysis: machine switch still clears or mutes the tank, so the old tail ends abruptly instead of continuing or crossfading into the new type while dry signal continues.
+- Swell and Bloom analysis: envelope attack is correct, but release, detector release, gain curve, tank feedback, damping, or wet trim collapses the peak instead of sustaining and decaying naturally.
+- Fade analysis: Reverb off and Infinite off fades exist but fade time is too short or curve too steep; longer smooth fades are required, dry continues, and Reverb off clears Freeze and Infinite and fades both to silence.
+- Mouse wheel analysis: stepped choice knobs either have no wheel handler or move by a fraction that rounds back to the same choice, so the value never changes.
+
+### Editor logged changes
+
+- Add -3 and +3 to Shimmer pitch steps, full order: -12, -7, -5, -3, 0, +3, +5, +7, +12.
+- Mouse wheel on the Shimmer pitch step knob does not work; one wheel notch must move exactly one pitch step with no wrap-around.
+- Mouse wheel on the Nonlinear Shape knob does not work; one wheel notch must move exactly one choice in the order gated, reverse, swell, with no wrap-around.
+- The same one-notch-one-step mouse wheel rule applies to every stepped knob in the editor.
+- Nonlinear is the unnatural-envelope machine: gated cuts off abruptly at the set time, reverse swells backwards into the note, and swell rises in volume before decaying; controls are Shape, Time default 400 ms, Diffusion default 60, Early default 40, Threshold default 50.
+- Reflections models only early reflections from room walls with no long tail; Decay sets room size, default 250 ms, range 133 ms to 400 ms; controls are Level default 80, Distance default 50, Spread default 50, Wall default 50, Diffusion default 30.
+
+### Next build list
+
+1. Restore the previous approved editor color, because the color was changed and the exact previous approved color reference is still missing.
+2. Fix Bluetooth still disconnecting with the latest editor after Read All, with GET_INFO cmd=0xd timeout.
+3. Fix wet signal volume drop, because at 100% wet mix the volume drops to about 50% of full dry.
+4. Fix remaining pedal input lag with more optimizations, because a note is still delayed before the signal comes out.
+5. Changing to a different reverb type must not cut off residual signal and sound, because switching types still cuts off abruptly.
+6. Fix Swell envelope to a bell shape, not sawtooth, because build-up time is okay but once it peaks it drops off very rapidly.
+7. Fix Bloom envelope to a bell shape, not sawtooth, because Bloom has the same rapid drop after peak.
+8. Fix limiter still not working, because at 50% ceiling there is no Hit meter movement and no difference between limiter on and off.
+9. Make Reverb off fade longer and smoother before silence, because it is still abrupt, and Reverb off must clear Freeze and Infinite and fade both to silence.
+10. Add -3 and +3 to the Shimmer pitch steps, full order -12, -7, -5, -3, 0, +3, +5, +7, +12.
+11. Fix mouse wheel on the Shimmer pitch step knob, because one wheel notch must move exactly one pitch step with no wrap-around.
+12. Fix mouse wheel on the Nonlinear Shape knob and every stepped knob, because one wheel notch must move exactly one choice with no wrap-around.
+13. Freeze and Infinite can both be on at the same time.
+14. Fix Plate causing feedback.
+15. Future chain Box App that can load WideSky Sound Module and a few other Sound Modules in a chain, with module list, order, storage, editor, MIDI, and naming still undecided.
+16. Fix Bluetooth knob stutter, because knob stutter is gone for USB but Bluetooth still stutters.
+17. Make Infinite off fade longer and smoother to silence, because Infinite off fade is still abrupt.
+18. Fix editor log staying at the bottom, because the log still does not stay at the bottom with the latest entry visible.
+
+- Logged items stay pending until removal, completion, or scope change is explicitly approved; no logged item is dropped silently.
+- No build, commit, push, package, install, or merge for the next build list is authorised by this document update alone.
