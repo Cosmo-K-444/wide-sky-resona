@@ -334,7 +334,9 @@ button.statusPad.connected {
   .typeGrid { gap: 5px; }
   .typeGrid button { min-height: min(30px, 4.2dvh); padding: 4px 4px; font-size: 11px; }
   .typeLabel { margin-top: 3px; font-size: 10px; }
-  .brand { text-align: center; font-size: min(28px, 4dvh); }
+  .brand { grid-column: 2; grid-row: 2; text-align: center; font-size: min(28px, 4dvh); }
+  .midRow > .knobWrap:nth-child(3) { grid-column: 1; grid-row: 2; }
+  .midRow > .knobWrap:nth-child(4) { grid-column: 3; grid-row: 2; }
   .knobWrap { min-width: 0; width: 100%; }
   .knob { width: min(52px, 7dvh); height: min(52px, 7dvh); }
   .knobWrap.small .knob { width: min(42px, 6dvh); height: min(42px, 6dvh); }

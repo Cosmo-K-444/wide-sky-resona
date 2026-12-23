@@ -554,7 +554,6 @@ function PresetPanel() {
     const scrollBottom = () => {
       const el = logRef.current
       if (el) el.scrollTop = el.scrollHeight
-      logEndRef.current?.scrollIntoView({ block: 'end' })
     }
     scrollBottom()
     const raf = requestAnimationFrame(scrollBottom)

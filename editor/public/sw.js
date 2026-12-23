@@ -1,4 +1,4 @@
-const CACHE = 'widesky-editor-v1';
+const CACHE = 'widesky-editor-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.svg', './icon-512.svg'];
 
 self.addEventListener('install', (e) => {
