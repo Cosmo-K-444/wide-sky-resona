@@ -533,7 +533,10 @@
       try {
         await sendCmd(CMD.GET_INFO, []);
         await sendCmd(CMD.READ_LIVE, []);
-        await sendCmd(CMD.READ_ALL, []);
+        for (let i = 0; i < PRESET_COUNT; i++) {
+          await sendCmd(CMD.READ_ONE, [i]);
+          await new Promise(r => setTimeout(r, 150));
+        }
         log('Synced info, live state, and 12 presets from Box.');
       } catch (e) {}
     };

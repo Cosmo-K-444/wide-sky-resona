@@ -89,9 +89,11 @@ struct AppState {
     uint32_t      status_timer;
     uint32_t      store_writes;
     int           dirty;
-    uint32_t      last_frame_ms;
+    uint32_t      frame_count;
     uint8_t       sel_click_pending;
-    uint32_t      sel_click_deadline_ms;
+    uint32_t      sel_click_frame;
+    uint32_t      load_job_id;
+    int           load_tried;
     uint32_t      push_ok_count;
     uint32_t      push_fail_count;
     int32_t       last_push_rc;
@@ -101,7 +103,7 @@ struct AppState {
 void cancel_sel_click(AppState *s)
 {
     s->sel_click_pending = 0u;
-    s->sel_click_deadline_ms = 0u;
+    s->sel_click_frame = 0u;
 }
 
 void advance_page(AppState *s)
@@ -189,18 +191,64 @@ void init_factory_store(AppState *s)
 }
 
 /* ---- Route A: Detect & Push to Active WideSky Module ---------------------- */
+int name_is_widesky(const char *name)
+{
+    const char *want = "WideSky Reverb";
+    for (int i = 0; want[i]; ++i) if (name[i] != want[i]) return 0;
+    return name[14] == '\0';
+}
+
 void detect_module(AppState *s)
 {
-    resona_chain_view view;
+    resona_chain_view view{};
+    view.version = 1u;
+    view.size = sizeof(view);
     s->module_ok = 0;
     s->module_effect = 0u;
     if (P->program_chain(&view) != RESONA_OK) return;
-    for (uint32_t i = 0; i < view.count && i < RESONA_CHAIN_MAX; ++i) {
-        if (view.effects[i].source == RESONA_CHAIN_RPK && view.effects[i].parameter_count == WIDESKY_MODULE_PARAMS) {
-            s->module_ok = 1;
-            s->module_effect = i;
-            return;
-        }
+    if (view.count == 1u && view.effects[0].source == RESONA_CHAIN_RPK &&
+        view.effects[0].parameter_count == WIDESKY_MODULE_PARAMS &&
+        name_is_widesky(view.effects[0].name)) {
+        s->module_ok = 1;
+        s->module_effect = 0u;
+    }
+}
+
+void push_all_live(AppState *s);
+
+void ensure_module_loaded(AppState *s)
+{
+    detect_module(s);
+    if (s->module_ok) { push_all_live(s); return; }
+    if (s->load_tried || s->load_job_id) return;
+    for (uint32_t slot = 0; slot < 50u; ++slot) {
+        resona_preset_info info{};
+        if (P->preset_info(slot, &info) != RESONA_OK || !info.used) continue;
+        if (!name_is_widesky(info.name)) continue;
+        s->load_tried = 1;
+        int id = P->program_submit(RESONA_PROGRAM_LOAD, slot, nullptr, 0u);
+        if (id > 0) { s->load_job_id = (uint32_t)id; set_status(s, "LOADING WIDESKY MODULE"); }
+        else set_status(s, "WIDESKY MODULE LOAD REFUSED");
+        return;
+    }
+    set_status(s, "WIDESKY MODULE NOT IN SLOT");
+}
+
+void poll_load_job(AppState *s)
+{
+    if (!s->load_job_id) return;
+    resona_program_job job{};
+    job.version = 1u;
+    job.size = sizeof(job);
+    if (P->program_job(&job) != RESONA_OK || job.id != s->load_job_id) return;
+    if (job.state == RESONA_PROGRAM_COMPLETE || job.state == RESONA_PROGRAM_FAILED ||
+        job.state == RESONA_PROGRAM_CANCELLED) {
+        int ok = (job.state == RESONA_PROGRAM_COMPLETE && job.result == 0);
+        s->load_job_id = 0u;
+        detect_module(s);
+        if (ok && s->module_ok) { push_all_live(s); set_status(s, "WIDESKY MODULE LOADED"); }
+        else set_status(s, "WIDESKY MODULE LOAD FAILED");
+        s->dirty = 1;
     }
 }
 
@@ -1058,13 +1106,13 @@ void handle_input(AppState *s, const resona_event *ev)
     /* Preset page: SELECTOR double-click loads & stays; single-click waits ~350 ms then advances. */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_SELECTOR) {
         if (s->page == PAGE_PRESETS) {
-            uint32_t now = s->last_frame_ms;
-            if (s->sel_click_pending && (int32_t)(now - s->sel_click_deadline_ms) <= 0) {
+            uint32_t age = s->frame_count - s->sel_click_frame;
+            if (s->sel_click_pending && age >= 4u && age <= 11u) {
                 cancel_sel_click(s);
                 load_preset_slot(s, s->preset_cursor);
-            } else {
+            } else if (!s->sel_click_pending) {
                 s->sel_click_pending = 1u;
-                s->sel_click_deadline_ms = now + kSelDoubleClickMs;
+                s->sel_click_frame = s->frame_count;
             }
             s->dirty = 1;
             return;
@@ -1101,23 +1149,41 @@ void handle_input(AppState *s, const resona_event *ev)
     /* Turns */
     if (ev->kind == RESONA_EVENT_TURN) {
         cancel_sel_click(s);
-        if (s->page == PAGE_PRESETS) {
+        if (ev->input == RESONA_INPUT_SELECTOR && s->page == PAGE_PRESETS) {
             int p = (int)s->preset_cursor + ev->value;
-            if (p < 0) p = 0;
-            if (p >= (int)WIDESKY_PRESET_COUNT) p = (int)WIDESKY_PRESET_COUNT - 1;
-            s->preset_cursor = (uint32_t)p;
+            if (p >= (int)WIDESKY_PRESET_COUNT) {
+                s->page = PAGE_INFO;
+                s->cursor = 0u;
+            } else if (p < 0) {
+                s->page = PAGE_CTRLS;
+                s->cursor = WIDESKY_CTRL_PER_MACHINE - 1u;
+            } else {
+                s->preset_cursor = (uint32_t)p;
+            }
             s->dirty = 1;
             return;
         }
         if (ev->input == RESONA_INPUT_SELECTOR) {
             if (s->page == PAGE_INFO) {
                 s->page = (ev->value > 0) ? PAGE_CORE : PAGE_PRESETS;
+                s->cursor = 0u;
+                if (s->page == PAGE_PRESETS) s->preset_cursor = WIDESKY_PRESET_COUNT - 1u;
             } else {
                 int maxc = (s->page == PAGE_CORE) ? 7 : (int)WIDESKY_CTRL_PER_MACHINE;
                 int nc = (int)s->cursor + ev->value;
-                if (nc < 0) nc = 0;
-                if (nc >= maxc) nc = maxc - 1;
-                s->cursor = (uint32_t)nc;
+                if (nc >= maxc) {
+                    s->page = (s->page + 1u) % PAGE_COUNT;
+                    s->cursor = 0u;
+                    if (s->page == PAGE_PRESETS) s->preset_cursor = 0u;
+                } else if (nc < 0) {
+                    s->page = (s->page + PAGE_COUNT - 1u) % PAGE_COUNT;
+                    if (s->page == PAGE_CORE) s->cursor = 6u;
+                    else if (s->page == PAGE_CTRLS) s->cursor = WIDESKY_CTRL_PER_MACHINE - 1u;
+                    else if (s->page == PAGE_PRESETS) s->preset_cursor = WIDESKY_PRESET_COUNT - 1u;
+                    else s->cursor = 0u;
+                } else {
+                    s->cursor = (uint32_t)nc;
+                }
             }
             s->dirty = 1;
             return;
@@ -1203,8 +1269,11 @@ int app_init(void *state, const resona_platform *platform)
     s->preset_cursor = 0u;
     s->store_ok = 0;
     s->accel.idle_frames = 999u;
+    s->frame_count = 0u;
     s->sel_click_pending = 0u;
-    s->sel_click_deadline_ms = 0u;
+    s->sel_click_frame = 0u;
+    s->load_job_id = 0u;
+    s->load_tried = 0;
     s->push_ok_count = 0u;
     s->push_fail_count = 0u;
     s->last_push_rc = RESONA_OK;
@@ -1240,8 +1309,7 @@ int app_init(void *state, const resona_platform *platform)
         set_status(s, "STORE UNAVAILABLE");
     }
 
-    detect_module(s);
-    if (s->module_ok) push_all_live(s);
+    ensure_module_loaded(s);
     P->timer_start(1u, 250u, 0u);
     s->dirty = 1;
     P->log("WideSky Box App initialized");
@@ -1257,20 +1325,25 @@ void app_event(void *state, const resona_app_event *ev)
     } else if (ev->kind == RESONA_APP_EV_MIDI) {
         handle_midi(s, ev->u.midi.port, ev->u.midi.data, ev->u.midi.len);
     } else if (ev->kind == RESONA_APP_EV_CHANGED) {
-        if (ev->u.changed.what == RESONA_CHANGED_CHAIN || ev->u.changed.what == RESONA_CHANGED_PRESET) {
+        if (ev->u.changed.what == RESONA_CHANGED_PROGRAM_JOB) {
+            poll_load_job(s);
+            s->dirty = 1;
+        } else if (ev->u.changed.what == RESONA_CHANGED_CHAIN || ev->u.changed.what == RESONA_CHANGED_PRESET ||
+                   ev->u.changed.what == RESONA_CHANGED_EFFECT) {
             int was_ok = s->module_ok;
-            uint32_t prev_fx = s->module_effect;
             detect_module(s);
-            /* Re-push live params when module newly attaches or changes index (avoid feedback loop). */
-            if (s->module_ok && (!was_ok || prev_fx != s->module_effect)) {
-                push_all_live(s);
-            }
+            if (s->module_ok && !was_ok) push_all_live(s);
             s->dirty = 1;
         } else if (ev->u.changed.what == RESONA_CHANGED_GLOBAL) {
             int32_t ch = 0;
             if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
             s->dirty = 1;
         }
+    } else if (ev->kind == RESONA_APP_EV_AUDIO) {
+        int was_ok = s->module_ok;
+        detect_module(s);
+        if (s->module_ok && !was_ok) push_all_live(s);
+        s->dirty = 1;
     } else if (ev->kind == RESONA_APP_EV_TIMER) {
         P->meters(&s->in_lvl, &s->out_lvl, &s->cpu_pct);
         s->dirty = 1;
@@ -1280,8 +1353,10 @@ void app_event(void *state, const resona_app_event *ev)
 void app_frame(void *state, uint32_t ms)
 {
     AppState *s = static_cast<AppState *>(state);
-    s->last_frame_ms = ms;
-    if (s->sel_click_pending && (int32_t)(ms - s->sel_click_deadline_ms) >= 0) {
+    (void)ms;
+    s->frame_count++;
+    poll_load_job(s);
+    if (s->sel_click_pending && (s->frame_count - s->sel_click_frame) > 11u) {
         cancel_sel_click(s);
         if (s->page == PAGE_PRESETS && !s->renaming) {
             advance_page(s);
