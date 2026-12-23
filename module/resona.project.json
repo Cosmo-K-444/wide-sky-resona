@@ -1,0 +1,8 @@
+{
+  "name": "WideSky Reverb",
+  "id": "com.cosmo.widesky.reverb",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "12-machine mono studio reverb module (personal use only)",
+  "sources": ["src/main.cpp"]
+}

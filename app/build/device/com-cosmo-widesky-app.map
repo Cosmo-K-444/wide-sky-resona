@@ -1,0 +1,309 @@
+Archive member included to satisfy reference by file (symbol)
+
+C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+                              E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o (__lshrdi3)
+C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+                              E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o (__ashldi3)
+
+Discarded input sections
+
+ .text          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .data          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .bss           0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .comment       0x00000000       0x34 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .note.GNU-stack
+                0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .riscv.attributes
+                0x00000000       0x6f E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .data          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .bss           0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .comment       0x00000000       0x34 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .note.GNU-stack
+                0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .riscv.attributes
+                0x00000000       0x6f E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+ .text          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .data          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .bss           0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .text.memmove  0x00000000       0x42 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .text.memset   0x00000000       0x12 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .text.memcmp   0x00000000       0x26 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .comment       0x00000000       0x34 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .note.GNU-stack
+                0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .riscv.attributes
+                0x00000000       0x6f E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+ .text          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .data          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .bss           0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.put_c    0x00000000       0x1c E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .rodata.put_num.str1.4
+                0x00000000       0x25 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.put_num  0x00000000      0x10a E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.strlen   0x00000000       0x12 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.strcmp   0x00000000       0x1a E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.strncmp  0x00000000       0x28 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.strncpy  0x00000000       0x2e E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.strncat  0x00000000       0x3e E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.__cxa_pure_virtual
+                0x00000000        0x2 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .rodata.vsnprintf.str1.4
+                0x00000000        0x7 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.vsnprintf
+                0x00000000      0x2ae E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text.snprintf
+                0x00000000       0x20 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .bss.__dso_handle
+                0x00000000        0x4 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .comment       0x00000000       0x34 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .note.GNU-stack
+                0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .riscv.attributes
+                0x00000000       0x6f E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+ .text          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .data          0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .bss           0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.udivmod  0x00000000      0x150 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.u64_to_float
+                0x00000000       0x50 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__udivdi3
+                0x00000000        0xa E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__umoddi3
+                0x00000000       0x18 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__divdi3
+                0x00000000       0x62 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__moddi3
+                0x00000000       0x5e E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__floatundidf
+                0x00000000       0x16 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__floatdidf
+                0x00000000       0x16 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__floatundisf
+                0x00000000        0x8 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__floatdisf
+                0x00000000       0x30 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__fixunsdfdi
+                0x00000000       0x4a E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__fixdfdi
+                0x00000000       0x70 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__fixunssfdi
+                0x00000000        0xc E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__fixsfdi
+                0x00000000        0xc E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__clzsi2
+                0x00000000       0x3a E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__clzdi2
+                0x00000000       0x22 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__ctzsi2
+                0x00000000       0x36 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__ctzdi2
+                0x00000000       0x22 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__powisf2
+                0x00000000       0x42 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text.__powidf2
+                0x00000000       0x42 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .rodata.cst8   0x00000000       0x38 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .rodata.cst4   0x00000000        0x4 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .comment       0x00000000       0x34 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .note.GNU-stack
+                0x00000000        0x0 E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .riscv.attributes
+                0x00000000       0x6f E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+ .text          0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .data          0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .bss           0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .text.__lshrdi3
+                0x00000000       0x28 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_info    0x00000000      0x1c7 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_abbrev  0x00000000      0x119 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_loclists
+                0x00000000       0x9a C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_aranges
+                0x00000000       0x20 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_rnglists
+                0x00000000       0x1f C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_line    0x00000000       0xe5 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_str     0x00000000      0x237 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_line_str
+                0x00000000      0x24a C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .comment       0x00000000       0x34 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .note.GNU-stack
+                0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .debug_frame   0x00000000       0x20 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .riscv.attributes
+                0x00000000       0x6f C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_lshrdi3.o)
+ .text          0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .data          0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .bss           0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .text.__ashldi3
+                0x00000000       0x28 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_info    0x00000000      0x1c7 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_abbrev  0x00000000      0x119 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_loclists
+                0x00000000       0x9a C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_aranges
+                0x00000000       0x20 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_rnglists
+                0x00000000       0x1f C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_line    0x00000000       0xeb C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_str     0x00000000      0x237 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_line_str
+                0x00000000      0x24a C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .comment       0x00000000       0x34 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .note.GNU-stack
+                0x00000000        0x0 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .debug_frame   0x00000000       0x20 C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+ .riscv.attributes
+                0x00000000       0x6f C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a(_ashldi3.o)
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+IMAGE            0x00000000         0x00400000         xrw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+
+.image          0x00000000     0x44d0
+ *(.resona_header)
+ .resona_header
+                0x00000000       0x10 E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+                0x00000000                resona_header
+ *(.text .text.*)
+ .text.resona_log2f
+                0x00000010       0xb4 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_normalize_state
+                0x000000c4       0x1e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_clampf
+                0x000000e2       0x20 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_put_f32_le
+                0x00000102       0x20 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_get_f32_le
+                0x00000122       0x22 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L10set_statusEPNS_8AppStateEPKc
+                0x00000144       0x42 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L10name_validEPKcm
+                0x00000186       0x5c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L13detect_moduleEPNS_8AppStateE
+                0x000001e2       0x6c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L10accel_stepEPNS_8AppStateEmmlf
+                0x0000024e      0x11e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L9store_crcEPK13ws_store_blob
+                0x0000036c       0x3e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L10store_saveEPNS_8AppStateE
+                0x000003aa       0x7a E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_clamp_shimmer_pitch.constprop.0
+                0x00000424       0x72 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.ws_clamp_ctrl.constprop.0
+                0x00000496       0x8a E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L10push_paramEPNS_8AppStateEmf.isra.0
+                0x00000520       0x1e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L16cur_packed_stateEPKNS_8AppStateE.isra.0
+                0x0000053e       0x38 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L18init_factory_storeEPNS_8AppStateE
+                0x00000576      0x200 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L11cur_machineEPKNS_8AppStateE.isra.0
+                0x00000776       0x2e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L9app_frameEPvm
+                0x000007a4      0x99a E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L13push_all_liveEPNS_8AppStateE
+                0x0000113e       0xc4 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L21switch_machine_manualEPNS_8AppStateEm
+                0x00001202       0x66 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L8app_initEPvPK15resona_platform
+                0x00001268      0x17c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L14send_sysex_rawEmhhPKhm
+                0x000013e4       0xe2 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L8send_ackEmhhhhh
+                0x000014c6       0x2c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L14tx_preset_pairEPNS_8AppStateEmhm
+                0x000014f2      0x138 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L12tx_live_pairEPNS_8AppStateEmh
+                0x0000162a       0xee E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L17validate_snapshotEPK11ws_snapshot
+                0x00001718      0x154 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L16load_preset_slotEPNS_8AppStateEm
+                0x0000186c       0xda E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L12handle_sysexEPNS_8AppStateEmPKhm
+                0x00001946      0xbe4 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text._ZN12_GLOBAL__N_1L9app_eventEPvPK16resona_app_event
+                0x0000252a      0x91e E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .text.resona_app_get
+                0x00002e48        0xa E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                0x00002e48                resona_app_get
+ .text.memcpy   0x00002e52       0x1c E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+                0x00002e52                memcpy
+ *(.rodata .rodata.* .srodata .srodata.*)
+ *fill*         0x00002e6e        0x2 
+ .rodata._ZN12_GLOBAL__N_1L10accel_stepEPNS_8AppStateEmmlf
+                0x00002e70       0x30 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZN12_GLOBAL__N_1L10store_saveEPNS_8AppStateE.str1.4
+                0x00002ea0      0xbbc E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                 0x15 (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L9app_frameEPvm.str1.4
+                0x00003a5c        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                0x216 (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L9app_frameEPvm
+                0x00003a5c       0x18 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZN12_GLOBAL__N_1L8app_initEPvPK15resona_platform.str1.4
+                0x00003a74        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                 0x6c (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L16load_preset_slotEPNS_8AppStateEm.str1.4
+                0x00003a74        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                 0x54 (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L12handle_sysexEPNS_8AppStateEmPKhm
+                0x00003a74       0x3c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZN12_GLOBAL__N_1L9app_eventEPvPK16resona_app_event.str1.4
+                0x00003ab0        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                 0x76 (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L9app_eventEPvPK16resona_app_event
+                0x00003ab0       0x50 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata.str1.4
+                0x00003b00        0x0 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                                0x860 (size before relaxing)
+ .rodata._ZN12_GLOBAL__N_1L4kAppE
+                0x00003b00       0x28 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZN12_GLOBAL__N_1L15kRenameAlphabetE
+                0x00003b28       0x43 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ *fill*         0x00003b6b        0x1 
+ .rodata._ZL11kWsMachines
+                0x00003b6c      0x870 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZL18kWsNonlinearShapes
+                0x000043dc        0xc E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata._ZL19kWsShimmerSemitones
+                0x000043e8        0x7 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ *fill*         0x000043ef        0x1 
+ .rodata.cst4   0x000043f0       0xac E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+ .rodata        0x0000449c       0x2c E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                0x000044c8                        . = ALIGN (0x4)
+                0x000044c8                        __resona_init_array_start = .
+ *(SORT_BY_INIT_PRIORITY(.init_array.*))
+ *(.init_array .ctors)
+                0x000044c8                        __resona_init_array_end = .
+ *(.data .data.* .sdata .sdata.*)
+                0x000044d0                        . = ALIGN (0x10)
+ *fill*         0x000044c8        0x8 
+
+.bss            0x000044d0       0x10
+ *(.sbss .sbss.* .bss .bss.* COMMON)
+ .bss._ZN12_GLOBAL__N_1L1PE
+                0x000044d0        0x4 E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+                0x000044e0                        . = ALIGN (0x10)
+ *fill*         0x000044d4        0xc 
+                0x00000001                        ASSERT (((SIZEOF (.image) + SIZEOF (.bss)) <= 0x80000), Resona App: the App is larger than 512 KB)
+
+/DISCARD/
+ *(.eh_frame*)
+ *(.comment)
+ *(.note*)
+ *(.riscv.attributes)
+ *(.fini_array* .dtors*)
+LOAD E:\Antigravity\wide-sky-resona\app\build\device\app0.o
+LOAD E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_header.c.o
+LOAD E:\Antigravity\wide-sky-resona\app\build\device\sdk-runtime.c.o
+LOAD E:\Antigravity\wide-sky-resona\app\build\device\sdk-app_runtime.c.o
+LOAD E:\Antigravity\wide-sky-resona\app\build\device\sdk-arith.c.o
+LOAD C:/Program Files/CreatorLab-1.0.2-windows-x64/toolchain/bin/../lib/gcc/riscv-none-elf/15.2.0/rv32imafdc_zicsr_zaamo_zalrsc/ilp32d\libgcc.a
+OUTPUT(E:\Antigravity\wide-sky-resona\app\build\device\com-cosmo-widesky-app.elf elf32-littleriscv)

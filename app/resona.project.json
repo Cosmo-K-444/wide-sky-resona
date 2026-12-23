@@ -1,0 +1,9 @@
+{
+  "name": "WideSky",
+  "id": "com.cosmo.widesky.app",
+  "version": "0.1.0",
+  "api": 1,
+  "kind": "app",
+  "description": "WideSky 12-machine reverb Box App (personal use only)",
+  "sources": ["src/app.cpp"]
+}
