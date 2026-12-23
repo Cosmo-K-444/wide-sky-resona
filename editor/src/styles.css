@@ -394,3 +394,9 @@ html, body { overflow-anchor: none; }
   .display .machineName { font-size: min(20px, 5.5svh); line-height: 1; }
   .display .decayReadout { position: static; font-size: min(13px, 3.6svh); line-height: 1.1; margin-top: 2px; }
 }
+
+@media (orientation: landscape) and (max-height: 700px) {
+  .display { height: min(64px, 17svh); padding: 4px 12px; box-sizing: border-box; }
+  .display .machineName { font-size: min(18px, 5svh); }
+  .display .decayReadout { font-size: min(12px, 3.3svh); }
+}
