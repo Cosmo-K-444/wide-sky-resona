@@ -354,3 +354,35 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 - Next-build note: once connected to Resona and guard verified, auto Read All runs without Read All button; Read All button is removed in next build.
 - Auto Read All keeps proven pacing: `GET_INFO`, `READ_LIVE`, then sequential `READ_ONE` presets 0-11 with 150 millisecond pause between presets.
 - Hardware proof still needed for USB, Bluetooth stability, rapid knob changes, preset save/readback, two-Resona ambiguous pairing stop, touchscreen drag, backup round trip, MIDI channel write/readback, and Freeze/Infinite/Reverb readback.
+
+
+## Logged and tested status, 2026-12-23
+
+### Hardware sound and navigation
+
+- Hardware sound was reported working on 2026-12-23 at 19:07 SGT after the second App fix.
+- Hardware navigation was reported working on 2026-12-23 at 19:07 SGT.
+- Later hardware report on 2026-12-23 at 19:34 SGT: very little or no reverb heard.
+- Creator Lab chain audio checks after reboot showed 3.5% to 3.8% of 80% budget.
+- WideSky Reverb preset remained present at pedal slot 50, zero-based slot 49, effect count 1, parameter count 12, asset id 95, CRC32 3757573890, enabled true.
+- Pedal INFO screenshot on 2026-12-23 at 19:41 SGT showed WIDESKY CHORALE, ON, P07, MODULE OK (FX 0, ROUTE A), PARAM TX 12 OK / 0 ERR (RC 0), STORE 3756 / 4096 B OK, GLOBAL MIDI CH OMNI (0), LOAD 0%, IN 0, OUT 0, LIM OFF.
+- Second INFO screenshot showed LOAD 0%, IN 3, OUT 3, LIM OFF.
+- User report after INFO meter fix install: everything static, no reverb, input max 100%.
+- INFO screen refresh code was checked: timer event reads meters every 250 ms in earlier build; frame-loop meter reading every 3 frames was added and installed; screen still reported static.
+- Code difference logged: WideSky App calls screen_present(0, 0, 0, 0); proven Loop+Tail App calls screen_present(0, 0, 320, 172).
+- App module-load retry fix was built and installed; chain audio remained dry level and reverb remained absent.
+- Current fault remains open: static INFO screen and no reverb with max input.
+
+### Editor logged next-build items
+
+- Auto Read All after connection and same-device guard verified; remove Read All button.
+- Knob stutter back and forth while moving; local drag value must stay authoritative while pointer is down, throttled latest live send, no readback overwrite during drag, final value commit on pointer up.
+- Replace Reverb, Freeze, Infinite pill buttons with earlier mockup A, B, C round buttons.
+- Space A, B, C buttons same as BigSky photo buttons.
+- Bluetooth disconnect fix, single device selector, same-device input/output guard, no small explanatory UI text, sequential Read All pacing, and log entries each on own line remain logged requirements.
+- Editor rebuild is published at https://cosmo-k-444.github.io/wide-sky-resona/ and connected to Resona Box in screenshot on 2026-12-23 at 19:35 SGT.
+
+### Future logged item
+
+- Future Box App loading WideSky Sound Module and a few other Sound Modules in a chain remains logged only.
+- Module list, order, storage, editor, MIDI, and naming remain undecided.
