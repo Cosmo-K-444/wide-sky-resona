@@ -359,7 +359,7 @@ button.statusPad.connected {
 }
 
 /* Landscape small-height only: compact one-screen pedal */
-@media (orientation: landscape) and (max-height: 560px) {
+@media (orientation: landscape) and (max-height: 700px) {
   main { padding: 6px; gap: 10px; grid-template-columns: minmax(0, 1fr) 300px; }
   .pedal { height: calc(100svh - 12px); padding: 8px 12px; border-radius: 14px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
   .topRow { display: grid; grid-template-columns: 2fr repeat(3, 1fr); gap: 6px 10px; justify-items: center; align-items: center; flex-wrap: nowrap; }
