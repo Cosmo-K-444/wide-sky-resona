@@ -424,3 +424,49 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 - A/B/C round footswitch buttons: A Reverb, B Freeze, C Infinite, spacing same as BigSky photo buttons.
 - Knob stutter fix: local drag authoritative, throttled latest send, final commit on pointer up.
 
+## Logged items and analysis, 2026-12-23 21:37-22:01 SGT
+
+### Install and editor state
+
+- Antigravity consolidated build committed and pushed to public GitHub repo main, commit e85017f436df747335818b180e07e513332521ea, no branch created, no merge, no pedal install by Antigravity.
+- Module installed slot 50, asset id 97, CRC32 220164116, bytes 22364, running true, parameter count 12.
+- Box App installed and verified running, WideSky 0.1.0 on firmware 1.05, chain audio 45.8 percent of 80 percent budget after install.
+- GitHub Pages editor updated from main editor/dist, Pages commit 9dd1663942d5fab16e29d8ebfec0f62e37535991, new editor JavaScript assets/index-DUBLHWBs.js verified live, Load on Box, Move Up, Move Down, Omni, Write Global absent, Limiter, Ceiling, Knee, Hit present.
+
+### Next build list
+
+1. Restore previous approved editor color, color was changed.
+2. Fix Bluetooth disconnect after Read All, GET_INFO cmd=0xd timeout, limiter cmd=0x10 timeout.
+3. Fix constant popping noise with no signal passing.
+4. Fix knob stutter still present.
+5. Fix pedal audio input lag, note delayed before signal comes out.
+6. Fade Infinite sound to silence when Infinite turned off.
+7. Fade Freeze sound to silence when Freeze turned off.
+8. Freeze and Infinite can both be on at same time.
+9. Reverb off turns Freeze and Infinite off and fades both to silence.
+10. Fix limiter proven not working, ceiling 50 percent, Hit meter registers nothing.
+11. Plate causes feedback.
+12. Editor log always stays at bottom, latest entry visible.
+13. Future chain Box App logged separate, WideSky plus few other Sound Modules in chain.
+
+### Scope chosen for next build
+
+- Scope items 2, 3, 4, 5, 6, 7, 9, 10, 12 only.
+- Items 1, 8, 11, 13 remain logged, not dropped.
+- Prompt prepared outside repo, no build yet.
+
+### Analysis
+
+- Color changed: screenshot pedal face dark teal, display black, Decay text blue, selected Room orange outline, A/B/C silver footswitches. Exact previous approved color reference required before builder changes color, no guessing.
+- Bluetooth disconnect: Connected Resona Box Midi, Read All complete, TIMEOUT cmd=0xd seq=49, seq=50, BLE disconnected, TIMEOUT cmd=0xd seq=51. Later TIMEOUT cmd=0xd seq=90 and TIMEOUT cmd=0x10 seq=34. Basic connection and preset reading work, failure starts with repeated GET_INFO and limiter command timeout. Fix direction: stop repeated GET_INFO after first timeout, pace Bluetooth writes, verify GET_INFO and limiter reply format, keep connection alive without polling flood.
+- Popping noise: constant popping with no signal means wet path clicks by itself or audio blocks interrupted. Likely causes: parameter push click, limiter gain readback state change, particle visualizer draw load, Bluetooth polling load, tank clear or machine state reset repeating.
+- Knob stutter: still present after consolidated build. Local drag fix did not fully stop stutter. Readback, Bluetooth queue, GET_INFO polling, or state update still overwrites knob during drag. Dragged value must stay authoritative until pointer up.
+- Pedal input lag: playing a note has lag before signal comes out on pedal, not editor control lag. Dry path delayed by buffering, pre-delay applied to dry path, limiter lookahead, wet/dry routing, or module processing delay. Measure Mix 0, reverb OFF, limiter OFF, each machine, visualizer inactive and active.
+- Infinite fade: turning Infinite off fades held wet sound smoothly to silence, dry continues, whole unit does not silence.
+- Freeze fade: turning Freeze off fades held wet sound smoothly to silence, dry continues, whole unit does not silence.
+- Both on together: Freeze and Infinite can both be on at same time, supersedes earlier mutually exclusive decision. Logged, not in chosen next build scope.
+- Reverb off: A Reverb off clears B Freeze and C Infinite true states in editor, Box App, MIDI state, module state, both held sounds fade to silence, dry continues.
+- Limiter: proven hardware fault, ceiling 50 percent, Hit meter registers nothing. Do not defer proof. Limiter state may not reach module, limiter may not apply to wet path, gain reduction readback may not return, Hit meter may not update, Bluetooth timeout may block readback.
+- Plate feedback: proven hardware fault, Plate tank feedback, decay mapping, diffusion, bandwidth, or trim too high and self-oscillates. Logged, not in chosen next build scope.
+- Log bottom: editor log does not stay pinned to bottom, latest Bluetooth disconnect entry cut off. New entries must auto-scroll and latest entry fully visible.
+
