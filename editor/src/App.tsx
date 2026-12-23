@@ -558,7 +558,7 @@ function PresetPanel() {
     scrollBottom()
     const raf = requestAnimationFrame(scrollBottom)
     window.addEventListener('resize', scrollBottom)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', scrollBottom) }
+    return () => cancelAnimationFrame(raf)
   }, [st.log])
 
   const chooseAndLoad = async (i: number) => {
