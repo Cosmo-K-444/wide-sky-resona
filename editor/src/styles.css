@@ -458,3 +458,12 @@ html, body { overflow-anchor: none; }
   .knobWrap.small .knob { width: min(34px, 9.5svh); height: min(34px, 9.5svh); }
   .footUnit .foot { width: min(36px, 10svh); height: min(36px, 10svh); }
 }
+
+@media (max-width: 640px) {
+  .knob span { top: 4px; width: 3px; height: 14px; margin-left: -1.5px; }
+  .knobWrap.small .knob span { top: 3px; width: 3px; height: 11px; margin-left: -1.5px; }
+}
+@media (orientation: landscape) and (max-height: 700px) {
+  .knob span { top: 3px; width: 3px; height: 11px; margin-left: -1.5px; }
+  .knobWrap.small .knob span { top: 3px; width: 2.5px; height: 9px; margin-left: -1.25px; }
+}
