@@ -436,3 +436,19 @@ html, body { overflow-anchor: none; }
   .footLabel { font-size: 8px; }
   .led { width: 6px; height: 6px; }
 }
+
+@media (orientation: landscape) and (max-height: 700px) {
+  .pedal { padding: 6px 12px; justify-content: space-between; gap: 0; }
+  .display { height: min(56px, 15svh); }
+  .typeGrid button { min-height: min(24px, 6.5svh); font-size: 10px; }
+  .brand { font-size: min(24px, 6.5svh); }
+  .knob { width: min(36px, 9.5svh); height: min(36px, 9.5svh); }
+  .knobWrap.small .knob { width: min(31px, 8.5svh); height: min(31px, 8.5svh); }
+  .knobLabel { font-size: 9px; margin-top: 2px; }
+  .knobValue { font-size: 10px; }
+  .footRow { margin-top: 2px; }
+  .footUnit { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; align-items: center; column-gap: 6px; row-gap: 2px; }
+  .footUnit .led { grid-column: 1; grid-row: 1; justify-self: center; width: 8px; height: 8px; }
+  .footUnit .foot { grid-column: 1; grid-row: 2; width: min(31px, 8.5svh); height: min(31px, 8.5svh); font-size: 14px; }
+  .footUnit .footLabel { grid-column: 2; grid-row: 2; font-size: 9px; text-align: left; }
+}
