@@ -395,3 +395,32 @@ Valid mutually exclusive values (parameter `STATE`, `0..5`):
 - Clean build root cause: project untrusted; fix was resona-lab trust allow module --acknowledge-native-code.
 - Import root cause: PowerShell stripped JSON quotes; Creator Lab error key must be a string at line 1 column 2; fix was escaped JSON quotes.
 
+## Testing, decisions and design update, 2026-12-23
+
+### Hardware testing status
+
+- WideSky sound working reported 2026-12-23 20:27 SGT.
+- Fixed module installed slot 50, asset id 96, CRC32 1974187855, bytes 21968.
+- Chain audio after fixed module install 58.0% of 80% budget.
+- Chorale heard louder than other machines.
+- Hardware proof still open: INFO dynamic Load/In/Out, machine switch reverb, CUSTOMIZE save, Cloud decay beyond 20 s toward 50 s, freeze/infinite, editor USB/Bluetooth, two-Resona same-device guard.
+
+### Next build decisions
+
+- Builder changed to Antigravity by Kramer instruction 2026-12-23.
+- Only log and analyse until Kramer says go ahead.
+- Next build scope: editor changes, Box App particle visualizer, Chorale trim fix, one consolidated build.
+- Future chain Box App stays logged separate.
+- Local editor packaging form: Chrome installable app.
+- Chorale trim fixed in code at 0.85, no user control, hardware ear proof after build.
+- Particle visualizer: 1500 fine particles, less-thick horizontal row, slow constant movement, all vibrate together, spread further with longer reverb, wake on SELECTOR or CUSTOMIZE.
+- Limiter: own row above Global Pedal MIDI Channel, title Limiter, ON/OFF button, Ceiling knob 50% to 100% default 95%, Knee knob 0% to 100% default 70%, Hit meter shows limiter gain reduction, settings stored per preset.
+- Editor buttons: MPC-style shape and color, dark background, no bracket text, no green panel ever, no word wrapping inside words.
+- Remove Move Up, Move Down, Load on Box, Omni, Write Global Ch, Read All buttons.
+- Auto Read All after connection and guard verified.
+- Preset dropdown selection loads automatically on Box.
+- MIDI channel dropdown selection takes effect immediately. Dropdown shows All instead of Omni (0).
+- Editor display shows Decay next to decay value, for example Decay 50000 ms.
+- A/B/C round footswitch buttons: A Reverb, B Freeze, C Infinite, spacing same as BigSky photo buttons.
+- Knob stutter fix: local drag authoritative, throttled latest send, final commit on pointer up.
+
