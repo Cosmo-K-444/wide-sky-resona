@@ -195,8 +195,8 @@ typedef struct ws_machine_spec {
     ws_ctrl_spec ctrls[WIDESKY_CTRL_PER_MACHINE];
 } ws_machine_spec;
 
-/* Shimmer pitch choices (index 0..6 <-> semitones -12,-7,-5,0,+5,+7,+12) */
-static const int8_t kWsShimmerSemitones[7] = { -12, -7, -5, 0, 5, 7, 12 };
+/* Shimmer pitch choices (index 0..8 <-> semitones -12,-7,-5,-3,0,+3,+5,+7,+12) */
+static const int8_t kWsShimmerSemitones[9] = { -12, -7, -5, -3, 0, 3, 5, 7, 12 };
 /* Nonlinear shape choices (0=Gated, 1=Reverse, 2=Swell) */
 static const char *const kWsNonlinearShapes[3] = { "Gated", "Reverse", "Swell" };
 
@@ -354,7 +354,7 @@ static const ws_machine_spec kWsMachines[WIDESKY_MACHINE_COUNT] = {
         "Shimmer", 500.0f, 12000.0f, 5000.0f, 0.95f, 0.40f, 0.50f, 0.80f, 0u, 0u, "",
         5000.0f, 40.0f, 40.0f, 50.0f, 30.0f,
         {
-            {"Pitch step",       "Musical interval of pitch shift",        -12.0f,  12.0f, 12.0f, WS_UNIT_CHOICE,  1u, 7u},
+            {"Pitch step",       "Musical interval of pitch shift",        -12.0f,  12.0f, 12.0f, WS_UNIT_CHOICE,  1u, 9u},
             {"Shimmer amount",   "Loudness of pitch-shifted layer",          0.0f, 100.0f, 50.0f, WS_UNIT_PERCENT, 0u, 0u},
             {"Pitch feedback",   "Recirculation of shifted layer",           0.0f, 100.0f, 50.0f, WS_UNIT_PERCENT, 0u, 0u},
             {"Diffusion amount", "Smearing of wash",                         0.0f, 100.0f, 70.0f, WS_UNIT_PERCENT, 0u, 0u},
@@ -406,7 +406,7 @@ static inline float ws_clamp_shimmer_pitch(float val, int *clamped)
     float best_dist = 1e9f;
     int exact = 0;
     if (!(val == val)) { if (clamped) *clamped = 1; return 12.0f; }
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 9; ++i) {
         float t = (float)kWsShimmerSemitones[i];
         float d = val - t;
         if (d < 0.0f) d = -d;
@@ -419,9 +419,9 @@ static inline float ws_clamp_shimmer_pitch(float val, int *clamped)
 
 static inline int ws_shimmer_index(float semitones)
 {
-    int best = 6;
+    int best = 8;
     float bd = 1e9f;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 9; ++i) {
         float d = semitones - (float)kWsShimmerSemitones[i];
         if (d < 0.0f) d = -d;
         if (d < bd) { bd = d; best = i; }

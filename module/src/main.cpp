@@ -12,15 +12,17 @@ namespace {
 static constexpr uint32_t kBufPreDelayId = 1u;
 static constexpr uint32_t kBufArenaId    = 2u;
 static constexpr uint32_t kBufAuxId      = 3u;
+static constexpr uint32_t kBufHistId     = 4u;
 
 const resona_buffer_request kMemRequests[] = {
     {kBufPreDelayId, RESONA_MEMORY_PSRAM, widesky::kPreDelaySamples * sizeof(float), 128u},
     {kBufArenaId,    RESONA_MEMORY_PSRAM, widesky::kArenaSamples    * sizeof(float), 128u},
     {kBufAuxId,      RESONA_MEMORY_PSRAM, widesky::kAuxSamples      * sizeof(float), 128u},
+    {kBufHistId,     RESONA_MEMORY_PSRAM, widesky::kHistSamples     * sizeof(float), 128u},
 };
 
 const resona_memory_profile kMemProfile = {
-    RESONA_MEMORY_VERSION, sizeof(resona_memory_profile), 3u, kMemRequests
+    RESONA_MEMORY_VERSION, sizeof(resona_memory_profile), 4u, kMemRequests
 };
 
 /* Strict 12 parameters (Blocker 1: names <= 12 chars; App draws full names) */
@@ -56,7 +58,7 @@ const resona_param_ext kParamExt[WIDESKY_MODULE_PARAMS] = {
     {0u,                   0.0f,  0u, nullptr},
     {0u,                   0.0f,  0u, nullptr},
     {0u,                   0.0f,  0u, nullptr},
-    {RESONA_PARAM_STEPPED, 1.0f,  0u, nullptr},
+    {0u,                   0.0f,  0u, nullptr}, /* Item 8: avoid rounding fractional GR readback */
 };
 
 struct State {
@@ -73,13 +75,15 @@ void mod_init(void *ptr, const resona_host *host)
     const resona_buffer *b_pd    = (host && host->memory) ? resona_buffer_find(host->memory, kBufPreDelayId) : nullptr;
     const resona_buffer *b_arena = (host && host->memory) ? resona_buffer_find(host->memory, kBufArenaId)    : nullptr;
     const resona_buffer *b_aux   = (host && host->memory) ? resona_buffer_find(host->memory, kBufAuxId)      : nullptr;
+    const resona_buffer *b_hist  = (host && host->memory) ? resona_buffer_find(host->memory, kBufHistId)     : nullptr;
 
     float *pd    = (b_pd    && b_pd->data    && b_pd->bytes    >= kMemRequests[0].bytes) ? static_cast<float *>(b_pd->data)    : nullptr;
     float *arena = (b_arena && b_arena->data && b_arena->bytes >= kMemRequests[1].bytes) ? static_cast<float *>(b_arena->data) : nullptr;
     float *aux   = (b_aux   && b_aux->data   && b_aux->bytes   >= kMemRequests[2].bytes) ? static_cast<float *>(b_aux->data)   : nullptr;
+    float *hist  = (b_hist  && b_hist->data  && b_hist->bytes  >= kMemRequests[3].bytes) ? static_cast<float *>(b_hist->data)  : nullptr;
 
     float sr = host ? (float)host->sample_rate : 48000.0f;
-    widesky::dsp_init(st->dsp, sr, pd, arena, aux);
+    widesky::dsp_init(st->dsp, sr, pd, arena, aux, hist);
     for (uint32_t i = 0; i < WIDESKY_MODULE_PARAMS; ++i) st->ui_mirror[i] = st->dsp.params[i];
 }
 

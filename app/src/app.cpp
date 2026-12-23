@@ -66,6 +66,13 @@ struct Particle {
     uint8_t  size;       /* 1 or 2 px fine dot */
 };
 
+static constexpr uint32_t kBleTxQueueCap = 12u;
+struct BleTxItem {
+    uint8_t port;
+    uint16_t len;
+    uint8_t data[WS_SYSEX_MAX_FRAME];
+};
+
 struct ChunkAssembly {
     int      active;
     uint8_t  cmd;
@@ -130,6 +137,10 @@ struct AppState {
     uint32_t      block_frames;
     uint32_t      sample_rate;
     uint32_t      midi_send_err;
+    uint8_t       ble_tx_head;
+    uint8_t       ble_tx_tail;
+    uint8_t       ble_tx_count;
+    BleTxItem     ble_tx[kBleTxQueueCap];
     int16_t       sin_lut[256];
     Particle      particles[kParticleCount];
 };
@@ -556,20 +567,48 @@ float accel_step(AppState *s, uint32_t param_id, uint32_t unit_kind,
 }
 
 /* ---- SysEx Sending Helpers (2-chunk preset/live < 256 B) ------------------ */
+void send_sysex_now(AppState *s, uint32_t port, const uint8_t *frame, uint32_t n, uint8_t cmd)
+{
+    int rc = P->midi_send(port, frame, n);
+    if (rc != RESONA_OK) {
+        s->midi_send_err++;
+        char msg[64];
+        P->format(msg, sizeof(msg), "WideSky midi_send port %u cmd 0x%x err %d",
+                  (unsigned)port, (unsigned)cmd, rc);
+        P->log(msg);
+    }
+}
+
+void ble_tx_drain_one(AppState *s)
+{
+    if (s->ble_tx_count == 0u) return;
+    BleTxItem *it = &s->ble_tx[s->ble_tx_tail];
+    send_sysex_now(s, it->port, it->data, it->len, it->data[5]);
+    s->ble_tx_tail = (uint8_t)((s->ble_tx_tail + 1u) % kBleTxQueueCap);
+    s->ble_tx_count--;
+}
+
 void send_sysex_raw(AppState *s, uint32_t port, uint8_t cmd, uint8_t seq, const uint8_t *raw, uint32_t raw_len)
 {
     uint8_t frame[WS_SYSEX_MAX_FRAME];
     uint32_t n = ws_sysex_build(cmd, seq, raw, raw_len, frame, sizeof(frame));
-    if (n > 0u) {
-        int rc = P->midi_send(port, frame, n);
-        if (rc != RESONA_OK) {
-            s->midi_send_err++;
-            char msg[64];
-            P->format(msg, sizeof(msg), "WideSky midi_send port %u cmd 0x%x err %d",
-                      (unsigned)port, (unsigned)cmd, rc);
-            P->log(msg);
+    if (n == 0u) return;
+    /* Item 2: Pace BLE replies (1 frame per app_frame) to avoid saturating firmware BLE TX ring. */
+    if (port == RESONA_MIDI_BLE) {
+        if (s->ble_tx_count < kBleTxQueueCap) {
+            BleTxItem *it = &s->ble_tx[s->ble_tx_head];
+            it->port = (uint8_t)port;
+            it->len  = (uint16_t)n;
+            for (uint32_t i = 0; i < n; ++i) it->data[i] = frame[i];
+            s->ble_tx_head = (uint8_t)((s->ble_tx_head + 1u) % kBleTxQueueCap);
+            s->ble_tx_count++;
+            return;
         }
+        s->midi_send_err++;
+        P->log("WideSky BLE TX queue full");
+        return;
     }
+    send_sysex_now(s, port, frame, n, cmd);
 }
 
 void send_ack(AppState *s, uint32_t port, uint8_t seq, uint8_t orig_cmd, uint8_t err, uint8_t d0, uint8_t d1)
@@ -1060,7 +1099,7 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 const ws_ctrl_spec *cs = &kWsMachines[m].ctrls[c];
                 float v = 0.0f;
                 if (m == WS_M_SHIMMER && c == 0u) {
-                    int idx = (val * 6u + 63u) / 127u;
+                    int idx = (val * 8u + 63u) / 127u;
                     v = (float)kWsShimmerSemitones[idx];
                 } else {
                     v = cs->min_val + ((float)val / 127.0f) * (cs->max_val - cs->min_val);
@@ -1499,7 +1538,7 @@ void handle_input(AppState *s, const resona_event *ev)
             if (m == WS_M_SHIMMER && c == 0u) {
                 int idx = ws_shimmer_index(v) + (ev->value > 0 ? 1 : -1);
                 if (idx < 0) idx = 0;
-                if (idx > 6) idx = 6;
+                if (idx > 8) idx = 8;
                 v = (float)kWsShimmerSemitones[idx];
             } else {
                 float delta = accel_step(s, 100u + c, cs->unit_kind, ev->value, v);
@@ -1641,6 +1680,9 @@ int app_init(void *state, const resona_platform *platform)
     s->block_frames = 0u;
     s->sample_rate = 48000u;
     s->midi_send_err = 0u;
+    s->ble_tx_head = 0u;
+    s->ble_tx_tail = 0u;
+    s->ble_tx_count = 0u;
     if (P->device_info) {
         resona_device_info di{};
         P->device_info(&di);
@@ -1746,6 +1788,7 @@ void app_frame(void *state, uint32_t ms)
     s->uptime_ms += dt;
     s->viz_t_ms += dt;
     s->viz_accum_ms += dt;
+    ble_tx_drain_one(s);
     if (s->store_dirty && s->uptime_ms >= s->store_dirty_ms) {
         store_save(s);
     }

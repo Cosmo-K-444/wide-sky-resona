@@ -19,8 +19,8 @@ main {
 
 /* Pedal Chassis — cyan/navy hardware theme, ZERO green panels */
 .pedal {
-  background: linear-gradient(145deg, #163a52, #0d2233);
-  border: 2px solid #284b63;
+  background: linear-gradient(145deg, #19b8d6, #0789b8);
+  border: 2px solid #0ea5c6;
   border-radius: 20px;
   padding: 24px 26px 28px;
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.55);
@@ -286,4 +286,8 @@ button.statusPad.connected {
   margin: 0;
   font: 11px/1.45 ui-monospace, Consolas, monospace;
   color: #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
+.logLine { white-space: pre-wrap; overflow-wrap: break-word; flex-shrink: 0; }

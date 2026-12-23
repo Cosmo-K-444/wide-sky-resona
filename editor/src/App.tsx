@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 
 type Ctrl = [string, number, number, number, string]
@@ -107,7 +107,18 @@ let queue: Promise<any> = Promise.resolve()
 const pending = new Map<number, { resolve: (v: any) => void; timer: any }>()
 const activeDragKeys = new Set<string>() /* Authoritative local drag guard */
 const settleUntil = new Map<string, number>() /* Post-release echo settle lock (Item 4) */
-const isLocked = (k: string) => activeDragKeys.has(k) || (settleUntil.get(k) || 0) > Date.now()
+let liveInFlightKey = ''
+const liveNext = new Map<number, number>()
+let liveInFlight = false
+let limNext: number[] | null = null
+let limInFlight = false
+const isLocked = (k: string) => {
+  if (activeDragKeys.has(k)) return true
+  if (liveInFlight && liveInFlightKey === k) return true
+  if (k.startsWith('p_') && liveNext.has(Number(k.slice(2)))) return true
+  if ((k === 'lim_ceil' || k === 'lim_knee') && (limInFlight || limNext !== null)) return true
+  return (settleUntil.get(k) || 0) > Date.now()
+}
 let midiIn: any = null, midiOut: any = null, bleDevice: any = null, bleChar: any = null
 let bleBuf: number[] = [], bleDisconnectHandler: any = null, bleValueHandler: any = null, verified = false
 let readingAll = false, pollBackoffUntil = 0, consecutivePollTimeouts = 0, pollPaused = false
@@ -135,7 +146,7 @@ async function sendRaw(fr: Uint8Array) {
     pkts.push(cur)
     for (let i = 0; i < pkts.length; i++) {
       await bleChar.writeValueWithoutResponse(new Uint8Array(pkts[i]))
-      if (i + 1 < pkts.length) await sleep(18)
+      if (i + 1 < pkts.length) await sleep(22)
     }
   } else if (midiOut) {
     midiOut.send(fr)
@@ -152,10 +163,10 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
         pending.delete(s)
         log(`TIMEOUT cmd=0x${cmd.toString(16)} seq=${s}`)
         if (cmd === CMD.GET_INFO || cmd === CMD.SET_LIMITER) {
-          pollBackoffUntil = Date.now() + 5000
+          pollBackoffUntil = Date.now() + 6000
           if (cmd === CMD.GET_INFO) {
             consecutivePollTimeouts++
-            if (consecutivePollTimeouts >= 3 && !pollPaused) {
+            if (consecutivePollTimeouts >= 2 && !pollPaused) {
               pollPaused = true
               stopInfoPoll()
               log('Info poll paused')
@@ -171,30 +182,31 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
   })
 }
 
-const liveNext = new Map<number, number>()
-let liveInFlight = false
 function pumpLive() {
   if (liveInFlight || !connected() || liveNext.size === 0) return
   const first = liveNext.entries().next().value as [number, number]
   liveNext.delete(first[0])
   const [idx, val] = first
   liveInFlight = true
+  liveInFlightKey = `p_${idx}`
   sendCmd(CMD.LIVE_PARAM, [idx, ...f32(val)])
     .catch(() => {})
     .finally(() => {
+      const doneKey = liveInFlightKey
       liveInFlight = false
+      liveInFlightKey = ''
+      /* Item 16: Keep settle lock active AFTER final BLE packet returns so stale echo never snaps back! */
+      settleUntil.set(doneKey, Date.now() + (bleChar ? 1500 : 600))
       if (liveNext.size > 0) pumpLive()
     })
 }
 function sendLive(idx: number, val: number, commit = false) {
   if (!connected()) return
   liveNext.set(idx, val)
-  if (commit) settleUntil.set(`p_${idx}`, Date.now() + 900)
+  if (commit) settleUntil.set(`p_${idx}`, Date.now() + (bleChar ? 1500 : 600))
   pumpLive()
 }
 
-let limNext: number[] | null = null
-let limInFlight = false
 function pumpLim() {
   if (limInFlight || !connected() || !limNext) return
   const payload = limNext
@@ -204,6 +216,9 @@ function pumpLim() {
     .catch(() => {})
     .finally(() => {
       limInFlight = false
+      const hold = Date.now() + (bleChar ? 1500 : 600)
+      settleUntil.set('lim_ceil', hold)
+      settleUntil.set('lim_knee', hold)
       if (limNext) pumpLim()
     })
 }
@@ -211,8 +226,9 @@ function sendLimiter(lim: Limiter, commit = false) {
   if (!connected()) return
   limNext = [lim.on ? 1 : 0, clamp(Math.round(lim.ceil), 50, 100), clamp(Math.round(lim.knee), 0, 100)]
   if (commit) {
-    settleUntil.set('lim_ceil', Date.now() + 900)
-    settleUntil.set('lim_knee', Date.now() + 900)
+    const hold = Date.now() + (bleChar ? 1500 : 600)
+    settleUntil.set('lim_ceil', hold)
+    settleUntil.set('lim_knee', hold)
   }
   pumpLim()
 }
@@ -290,7 +306,7 @@ function onSysex(u: Uint8Array) {
 async function readAll() {
   if (!connected()) return
   readingAll = true
-  const gap = bleChar ? 220 : 60
+  const gap = bleChar ? 320 : 60
   try {
     await sendCmd(CMD.GET_INFO, [])
     await sleep(gap)
@@ -312,11 +328,13 @@ function startInfoPoll() {
   pollPaused = false
   consecutivePollTimeouts = 0
   pollBackoffUntil = 0
-  const period = bleChar ? 2500 : 1000
+  const period = bleChar ? 900 : 800
   infoPollTimer = setInterval(() => {
     if (!connected() || pollPaused || readingAll) return
     if (pending.size > 0 || activeDragKeys.size > 0 || liveInFlight || limInFlight) return
     if (Date.now() < pollBackoffUntil) return
+    /* Item 2: Avoid idle BLE GET_INFO flood; poll on BLE only when Limiter is ON (for Hit meter). */
+    if (bleChar && !useStore.getState().lim.on) return
     sendCmd(CMD.GET_INFO, []).catch(() => {})
   }, period)
 }
@@ -488,6 +506,17 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
         }}
         onWheel={(e) => {
           e.preventDefault()
+          if (choices && choices.length > 0) {
+            const dir = e.deltaY < 0 ? 1 : -1
+            const nextIdx = clamp(idx + dir, 0, choices.length - 1)
+            const nv = choices[nextIdx].v
+            if (nv !== displayVal) {
+              settleUntil.set(dragKey, Date.now() + (bleChar ? 1500 : 600))
+              onChange(nv)
+              if (onCommit) onCommit(nv)
+            }
+            return
+          }
           const nv = calcFromNorm(norm + (e.deltaY < 0 ? 0.02 : -0.02))
           onChange(nv)
           if (onCommit) onCommit(nv)
@@ -506,11 +535,19 @@ function PresetPanel() {
   const [name, setName] = useState(st.presets[0].name)
   const [copySlot, setCopySlot] = useState(0)
   const file = useRef<HTMLInputElement>(null)
-  const logRef = useRef<HTMLPreElement>(null)
+  const logRef = useRef<HTMLDivElement>(null)
+  const logEndRef = useRef<HTMLDivElement>(null)
   useEffect(() => setName(st.presets[st.selected]?.name || ''), [st.selected, st.presets])
-  useEffect(() => {
-    const el = logRef.current
-    if (el) el.scrollTop = el.scrollHeight
+  useLayoutEffect(() => {
+    const scrollBottom = () => {
+      const el = logRef.current
+      if (el) el.scrollTop = el.scrollHeight
+      logEndRef.current?.scrollIntoView({ block: 'end' })
+    }
+    scrollBottom()
+    const raf = requestAnimationFrame(scrollBottom)
+    window.addEventListener('resize', scrollBottom)
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', scrollBottom) }
   }, [st.log])
 
   const chooseAndLoad = async (i: number) => {
@@ -683,7 +720,7 @@ function PresetPanel() {
         <button onClick={() => file.current?.click()}>Import Backup</button>
       </div>
       <input ref={file} type="file" accept=".txt" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) await imp(await f.text()); e.target.value = '' }} />
-      <pre ref={logRef} className="logBox">{st.log.join('\n')}</pre>
+      <div ref={logRef} className="logBox">{st.log.map((line, i) => <div key={i} className="logLine">{line}</div>)}<div ref={logEndRef} /></div>
     </section>
   )
 }
@@ -748,7 +785,7 @@ export default function App() {
         </div>
         <div className="ctrlRow">
           {ms.ctrls.map((c, i) => {
-            const choices = c[4] === 'st' ? [-12, -7, -5, 0, 5, 7, 12].map((v) => ({ v, t: `${v > 0 ? '+' : ''}${v} st` }))
+            const choices = c[4] === 'st' ? [-12, -7, -5, -3, 0, 3, 5, 7, 12].map((v) => ({ v, t: `${v > 0 ? '+' : ''}${v} st` }))
               : c[4] === 'nl' ? ['Gated', 'Reverse', 'Swell'].map((t, v) => ({ v, t }))
               : c[4] === 'int' ? [2, 3, 4].map((v) => ({ v, t: `${v} heads` }))
               : undefined
