@@ -422,3 +422,17 @@ html, body { overflow-anchor: none; }
   .foot { width: min(31px, 8.5svh); height: min(31px, 8.5svh); }
   .footLabel { display: block; line-height: 1; }
 }
+
+@media (orientation: landscape) and (max-height: 700px) {
+  .pedal { padding: 5px 12px; justify-content: flex-start; gap: 1px; }
+  .display { height: min(50px, 13.5svh); }
+  .typeGrid button { min-height: min(21px, 5.8svh); font-size: 9px; }
+  .brand { font-size: min(21px, 5.8svh); }
+  .knob { width: min(32px, 8.8svh); height: min(32px, 8.8svh); }
+  .knobWrap.small .knob { width: min(28px, 7.8svh); height: min(28px, 7.8svh); }
+  .knobLabel { font-size: 8px; margin-top: 1px; }
+  .knobValue { font-size: 9px; }
+  .foot { width: min(28px, 7.8svh); height: min(28px, 7.8svh); font-size: 12px; }
+  .footLabel { font-size: 8px; }
+  .led { width: 6px; height: 6px; }
+}
