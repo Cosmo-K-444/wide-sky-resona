@@ -105,9 +105,12 @@ function parse(u: Uint8Array) {
 let seq = 0
 let queue: Promise<any> = Promise.resolve()
 const pending = new Map<number, { resolve: (v: any) => void; timer: any }>()
-const activeDragKeys = new Set<string>() /* Prevents stale readback stutter during drag! */
+const activeDragKeys = new Set<string>() /* Authoritative local drag guard */
+const settleUntil = new Map<string, number>() /* Post-release echo settle lock (Item 4) */
+const isLocked = (k: string) => activeDragKeys.has(k) || (settleUntil.get(k) || 0) > Date.now()
 let midiIn: any = null, midiOut: any = null, bleDevice: any = null, bleChar: any = null
 let bleBuf: number[] = [], bleDisconnectHandler: any = null, bleValueHandler: any = null, verified = false
+let readingAll = false, pollBackoffUntil = 0, consecutivePollTimeouts = 0, pollPaused = false
 const rxPreset = new Map<number, Preset>()
 let rxLive: any = {}
 
@@ -119,10 +122,20 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
 }
 async function sendRaw(fr: Uint8Array) {
   if (bleChar) {
-    const pkt = [128, 128, ...fr.slice(0, -1), 128, 247]
-    for (let i = 0; i < pkt.length; i += 20) {
-      await bleChar.writeValueWithoutResponse(new Uint8Array(pkt.slice(i, i + 20)))
-      if (i + 20 < pkt.length) await sleep(10)
+    /* BLE-MIDI 1.0: every packet starts with header 0x80; SysEx start & end carry timestamp 0x80 */
+    const body = [...fr.slice(0, -1)]
+    const pkts: number[][] = []
+    let cur: number[] = [0x80, 0x80]
+    for (const b of body) {
+      if (cur.length >= 20) { pkts.push(cur); cur = [0x80] }
+      cur.push(b)
+    }
+    if (cur.length + 2 > 20) { pkts.push(cur); cur = [0x80] }
+    cur.push(0x80, 0xF7)
+    pkts.push(cur)
+    for (let i = 0; i < pkts.length; i++) {
+      await bleChar.writeValueWithoutResponse(new Uint8Array(pkts[i]))
+      if (i + 1 < pkts.length) await sleep(18)
     }
   } else if (midiOut) {
     midiOut.send(fr)
@@ -135,7 +148,22 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
     const s = (seq = (seq + 1) & 127), fr = frame(cmd, s, raw)
     if (fr.length > 256) throw new Error('Frame too large')
     const ack = new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(s); log(`TIMEOUT cmd=0x${cmd.toString(16)} seq=${s}`); reject(new Error('Timeout')) }, 2000)
+      const timer = setTimeout(() => {
+        pending.delete(s)
+        log(`TIMEOUT cmd=0x${cmd.toString(16)} seq=${s}`)
+        if (cmd === CMD.GET_INFO || cmd === CMD.SET_LIMITER) {
+          pollBackoffUntil = Date.now() + 5000
+          if (cmd === CMD.GET_INFO) {
+            consecutivePollTimeouts++
+            if (consecutivePollTimeouts >= 3 && !pollPaused) {
+              pollPaused = true
+              stopInfoPoll()
+              log('Info poll paused')
+            }
+          }
+        }
+        reject(new Error('Timeout'))
+      }, 2000)
       pending.set(s, { resolve, timer })
     })
     await sendRaw(fr)
@@ -143,51 +171,63 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
   })
 }
 
-const livePending = new Map<number, number>()
-let liveTimer: any = null
-function sendLive(idx: number, val: number, immediate = false) {
+const liveNext = new Map<number, number>()
+let liveInFlight = false
+function pumpLive() {
+  if (liveInFlight || !connected() || liveNext.size === 0) return
+  const first = liveNext.entries().next().value as [number, number]
+  liveNext.delete(first[0])
+  const [idx, val] = first
+  liveInFlight = true
+  sendCmd(CMD.LIVE_PARAM, [idx, ...f32(val)])
+    .catch(() => {})
+    .finally(() => {
+      liveInFlight = false
+      if (liveNext.size > 0) pumpLive()
+    })
+}
+function sendLive(idx: number, val: number, commit = false) {
   if (!connected()) return
-  livePending.set(idx, val)
-  if (immediate) {
-    if (liveTimer) { clearTimeout(liveTimer); liveTimer = null }
-    const items = [...livePending]; livePending.clear()
-    for (const [i, v] of items) sendCmd(CMD.LIVE_PARAM, [i, ...f32(v)]).catch(() => {})
-    return
-  }
-  if (liveTimer) return
-  liveTimer = setTimeout(() => {
-    liveTimer = null
-    const items = [...livePending]; livePending.clear()
-    for (const [i, v] of items) sendCmd(CMD.LIVE_PARAM, [i, ...f32(v)]).catch(() => {})
-  }, 30)
+  liveNext.set(idx, val)
+  if (commit) settleUntil.set(`p_${idx}`, Date.now() + 900)
+  pumpLive()
 }
 
-let limTimer: any = null
-function sendLimiter(lim: Limiter, immediate = false) {
+let limNext: number[] | null = null
+let limInFlight = false
+function pumpLim() {
+  if (limInFlight || !connected() || !limNext) return
+  const payload = limNext
+  limNext = null
+  limInFlight = true
+  sendCmd(CMD.SET_LIMITER, payload)
+    .catch(() => {})
+    .finally(() => {
+      limInFlight = false
+      if (limNext) pumpLim()
+    })
+}
+function sendLimiter(lim: Limiter, commit = false) {
   if (!connected()) return
-  const payload = [lim.on ? 1 : 0, clamp(Math.round(lim.ceil), 50, 100), clamp(Math.round(lim.knee), 0, 100)]
-  if (immediate) {
-    if (limTimer) { clearTimeout(limTimer); limTimer = null }
-    sendCmd(CMD.SET_LIMITER, payload).catch(() => {})
-    return
+  limNext = [lim.on ? 1 : 0, clamp(Math.round(lim.ceil), 50, 100), clamp(Math.round(lim.knee), 0, 100)]
+  if (commit) {
+    settleUntil.set('lim_ceil', Date.now() + 900)
+    settleUntil.set('lim_knee', Date.now() + 900)
   }
-  if (limTimer) clearTimeout(limTimer)
-  limTimer = setTimeout(() => {
-    limTimer = null
-    sendCmd(CMD.SET_LIMITER, payload).catch(() => {})
-  }, 30)
+  pumpLim()
 }
 
 function onSysex(u: Uint8Array) {
   const f = parse(u); if (!f) return
   const st = useStore.getState()
   if (f.cmd === CMD.ACK) {
+    consecutivePollTimeouts = 0
     const err = f.raw[1] ?? 1, p = pending.get(f.seq)
     if (p) { clearTimeout(p.timer); pending.delete(f.seq); p.resolve({ err, d0: f.raw[2], d1: f.raw[3] }) }
     if (err) log(`ACK error: ${ERR[err] || err}`)
   } else if (f.cmd === CMD.INFO_DATA && f.raw.length >= 8) {
     const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
-    if (!activeDragKeys.has('state')) live.core[6] = f.raw[6]
+    if (!isLocked('state')) live.core[6] = f.raw[6]
     const lim: Limiter = {
       on: f.raw[7] ? 1 : 0,
       ceil: f.raw.length >= 14 ? clamp(f.raw[12], 50, 100) : st.lim.ceil,
@@ -195,11 +235,11 @@ function onSysex(u: Uint8Array) {
     }
     const limGr = f.raw.length >= 15 ? clamp(f.raw[14], 0, 100) : st.limGr
     const update: Partial<Store> = { active: f.raw[2] === 127 ? -1 : f.raw[2], channel: f.raw[3], live, limGr }
-    if (!activeDragKeys.has('lim_ceil') && !activeDragKeys.has('lim_knee')) update.lim = lim
+    if (!isLocked('lim_ceil') && !isLocked('lim_knee')) update.lim = lim
     st.set(update)
   } else if (f.cmd === CMD.LIVE_PARAM && f.raw.length >= 5) {
     const idx = f.raw[0], v = rf32(f.raw, 1)
-    if (activeDragKeys.has(`p_${idx}`)) return /* Authoritative local drag! */
+    if (isLocked(`p_${idx}`)) return /* Authoritative local drag + settle lock! */
     const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
     if (idx < 6) live.core[idx] = v
     else if (idx === 11) live.core[6] = v
@@ -235,30 +275,50 @@ function onSysex(u: Uint8Array) {
     } else if (ci === 1 && f.raw.length >= 130 && rxLive.core) {
       let o = 2
       for (let i = 0; i < 32; i++) { rxLive.ctrls[28 + i] = rf32(f.raw, o); o += 4 }
-      st.set({ live: { core: rxLive.core, ctrls: rxLive.ctrls }, lim: rxLive.lim })
+      const core = [...rxLive.core], ctrls = [...rxLive.ctrls]
+      for (let i = 0; i < 6; i++) if (isLocked(`p_${i}`)) core[i] = st.live.core[i]
+      if (isLocked('state') || isLocked('p_11')) core[6] = st.live.core[6]
+      const cm = clamp(Math.round(core[0]), 0, 11)
+      for (let c = 0; c < 5; c++) if (isLocked(`p_${6 + c}`)) ctrls[cm * 5 + c] = st.live.ctrls[cm * 5 + c]
+      const update: Partial<Store> = { live: { core, ctrls } }
+      if (!isLocked('lim_ceil') && !isLocked('lim_knee')) update.lim = rxLive.lim
+      st.set(update)
     }
   }
 }
 
 async function readAll() {
   if (!connected()) return
+  readingAll = true
+  const gap = bleChar ? 220 : 60
   try {
     await sendCmd(CMD.GET_INFO, [])
+    await sleep(gap)
     await sendCmd(CMD.READ_LIVE, [])
+    await sleep(gap)
     for (let i = 0; i < 12; i++) {
       await sendCmd(CMD.READ_ONE, [i])
-      await sleep(150)
+      await sleep(gap)
     }
     log('Read All complete')
-  } catch {}
+  } catch {} finally {
+    readingAll = false
+  }
 }
 
 let infoPollTimer: any = null
 function startInfoPoll() {
   if (infoPollTimer) clearInterval(infoPollTimer)
+  pollPaused = false
+  consecutivePollTimeouts = 0
+  pollBackoffUntil = 0
+  const period = bleChar ? 2500 : 1000
   infoPollTimer = setInterval(() => {
-    if (connected() && activeDragKeys.size === 0) sendCmd(CMD.GET_INFO, []).catch(() => {})
-  }, 500)
+    if (!connected() || pollPaused || readingAll) return
+    if (pending.size > 0 || activeDragKeys.size > 0 || liveInFlight || limInFlight) return
+    if (Date.now() < pollBackoffUntil) return
+    sendCmd(CMD.GET_INFO, []).catch(() => {})
+  }, period)
 }
 function stopInfoPoll() {
   if (infoPollTimer) { clearInterval(infoPollTimer); infoPollTimer = null }
@@ -374,7 +434,7 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
   step?: number; small?: boolean; dimmed?: boolean; choices?: { v: number; t: string }[]
   onChange: (v: number) => void; onCommit?: (v: number) => void
 }) {
-  const start = useRef<{ y: number; n: number } | null>(null)
+  const start = useRef<{ y: number; n: number; step: number } | null>(null)
   const latestRef = useRef<number>(value)
   const [dragVal, setDragVal] = useState<number | null>(null)
   const displayVal = dragVal !== null ? dragVal : value
@@ -382,10 +442,10 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
   const idx = choices ? Math.max(0, choices.findIndex((c) => c.v === Math.round(displayVal))) : 0
   const norm = choices ? (choices.length > 1 ? idx / (choices.length - 1) : 0) : clamp((displayVal - min) / (max - min), 0, 1)
 
-  const calcFromNorm = (n: number) => {
+  const calcFromNorm = (n: number, stp = step) => {
     n = clamp(n, 0, 1)
     if (choices) return choices[Math.round(n * (choices.length - 1))].v
-    return clamp(Math.round((min + n * (max - min)) / step) * step, min, max)
+    return clamp(Math.round((min + n * (max - min)) / stp) * stp, min, max)
   }
 
   return (
@@ -395,14 +455,14 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
         style={{ transform: `rotate(${-135 + norm * 270}deg)` }}
         onPointerDown={(e) => {
           activeDragKeys.add(dragKey)
-          start.current = { y: e.clientY, n: norm }
+          start.current = { y: e.clientY, n: norm, step }
           latestRef.current = displayVal
           setDragVal(displayVal)
           ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
           if (!start.current) return
-          const nv = calcFromNorm(start.current.n + (start.current.y - e.clientY) / 150)
+          const nv = calcFromNorm(start.current.n + (start.current.y - e.clientY) / 150, start.current.step)
           latestRef.current = nv
           setDragVal(nv)
           onChange(nv)
@@ -411,8 +471,9 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
           if (!start.current) return
           start.current = null
           const finalV = latestRef.current
-          setDragVal(null)
+          settleUntil.set(dragKey, Date.now() + 900)
           activeDragKeys.delete(dragKey)
+          setDragVal(null)
           if (onCommit) onCommit(finalV)
           else onChange(finalV)
         }}
@@ -420,8 +481,9 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
           if (!start.current) return
           start.current = null
           const finalV = latestRef.current
-          setDragVal(null)
+          settleUntil.set(dragKey, Date.now() + 900)
           activeDragKeys.delete(dragKey)
+          setDragVal(null)
           if (onCommit) onCommit(finalV)
         }}
         onWheel={(e) => {
@@ -444,7 +506,12 @@ function PresetPanel() {
   const [name, setName] = useState(st.presets[0].name)
   const [copySlot, setCopySlot] = useState(0)
   const file = useRef<HTMLInputElement>(null)
+  const logRef = useRef<HTMLPreElement>(null)
   useEffect(() => setName(st.presets[st.selected]?.name || ''), [st.selected, st.presets])
+  useEffect(() => {
+    const el = logRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [st.log])
 
   const chooseAndLoad = async (i: number) => {
     const p = st.presets[i]
@@ -616,7 +683,7 @@ function PresetPanel() {
         <button onClick={() => file.current?.click()}>Import Backup</button>
       </div>
       <input ref={file} type="file" accept=".txt" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) await imp(await f.text()); e.target.value = '' }} />
-      <pre className="logBox">{st.log.join('\n')}</pre>
+      <pre ref={logRef} className="logBox">{st.log.join('\n')}</pre>
     </section>
   )
 }
@@ -648,10 +715,12 @@ export default function App() {
     sendLive(0, n, true)
   }
   const setState = async (v: number) => {
+    const norm = (v & 1) === 0 ? 0 : ((v & 2) ? 3 : ((v & 4) ? 5 : 1))
     const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
-    live.core[6] = v
+    live.core[6] = norm
+    settleUntil.set('state', Date.now() + 900)
     st.set({ live })
-    if (connected()) await sendCmd(CMD.SET_STATE, [v]).catch(() => {})
+    if (connected()) await sendCmd(CMD.SET_STATE, [norm]).catch(() => {})
   }
 
   return (
@@ -662,7 +731,7 @@ export default function App() {
             <div className="machineName">{ms.name.toUpperCase()}</div>
             <div className="decayReadout">Decay {fmt(st.live.core[1])} ms</div>
           </div>
-          <Knob dragKey="p_1" label="Decay" value={st.live.core[1]} min={ms.min} max={ms.max} unit=" ms" step={st.live.core[1] < 1000 ? 10 : 50} onChange={(v) => setCore(1, v, false)} onCommit={(v) => setCore(1, v, true)} />
+          <Knob dragKey="p_1" label="Decay" value={st.live.core[1]} min={ms.min} max={ms.max} unit=" ms" step={ms.max <= 2000 ? 10 : 50} onChange={(v) => setCore(1, v, false)} onCommit={(v) => setCore(1, v, true)} />
           <Knob dragKey="p_2" label="Pre-delay" value={st.live.core[2]} min={0} max={1500} unit=" ms" onChange={(v) => setCore(2, v, false)} onCommit={(v) => setCore(2, v, true)} />
           <Knob dragKey="p_3" label="Mix" value={st.live.core[3]} min={0} max={100} unit="%" onChange={(v) => setCore(3, v, false)} onCommit={(v) => setCore(3, v, true)} />
         </div>
@@ -689,17 +758,17 @@ export default function App() {
         <div className="footRow">
           <div className="footUnit">
             <span className={`led${state & 1 ? ' on-a' : ''}`} />
-            <button className={`foot${state & 1 ? ' on-a' : ''}`} onClick={() => setState(state ^ 1)}>A</button>
+            <button className={`foot${state & 1 ? ' on-a' : ''}`} onClick={() => setState(state & 1 ? 0 : 1)}>A</button>
             <span className="footLabel">Reverb</span>
           </div>
           <div className="footUnit">
             <span className={`led${state & 2 ? ' on-b' : ''}`} />
-            <button className={`foot${state & 2 ? ' on-b' : ''}`} onClick={() => setState(state & 2 ? state & ~2 : (state & ~4) | 2)}>B</button>
+            <button className={`foot${state & 2 ? ' on-b' : ''}`} onClick={() => { if (state & 1) setState(state & 2 ? 1 : 3) }}>B</button>
             <span className="footLabel">Freeze</span>
           </div>
           <div className="footUnit">
             <span className={`led${state & 4 ? ' on-c' : ''}`} />
-            <button className={`foot${state & 4 ? ' on-c' : ''}`} onClick={() => setState(state & 4 ? state & ~4 : (state & ~2) | 4)}>C</button>
+            <button className={`foot${state & 4 ? ' on-c' : ''}`} onClick={() => { if (state & 1) setState(state & 4 ? 1 : 5) }}>C</button>
             <span className="footLabel">Infinite</span>
           </div>
         </div>

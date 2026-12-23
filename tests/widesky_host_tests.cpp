@@ -115,7 +115,11 @@ int main()
     st = ws_toggle_freeze(st);
     check(st == 1u, "Freeze toggle releases -> 1");
     int clamped = 0;
-    check(ws_normalize_state(6u, &clamped) == 2u && clamped == 1, "State 6 normalized -> 2 (Freeze wins)");
+    check(ws_normalize_state(6u, &clamped) == 0u && clamped == 1, "State 6 (Reverb OFF) normalized -> 0 (Item 9)");
+    check(ws_normalize_state(2u, &clamped) == 0u && clamped == 1, "State 2 (OFF+Freeze) normalized -> 0 (Item 9)");
+    check(ws_normalize_state(4u, &clamped) == 0u && clamped == 1, "State 4 (OFF+Infinite) normalized -> 0 (Item 9)");
+    check(ws_normalize_state(7u, &clamped) == 3u && clamped == 1, "State 7 (ON+F+I) normalized -> 3 (Freeze wins)");
+    check(ws_toggle_freeze(0u) == 0u && ws_toggle_infinite(0u) == 0u, "Freeze/Infinite blocked when Reverb OFF (Item 9)");
     /* 2b. Packed Limiter + State 18-bit Roundtrip (Decision 1 + 2) */
     uint32_t pk_lim = ws_pack_state_lim(WS_STATE_REVERB_ON | WS_STATE_FREEZE, 1u, 95u, 70u);
     float pk_f = (float)pk_lim;
@@ -333,21 +337,54 @@ int main()
                 bmin, bmax, bmax - bmin, burst_rms[WS_M_CHORALE],
                 [&](){ float s = 0.0f; for (int m = 0; m < 12; ++m) if (m != (int)WS_M_CHORALE) s += burst_rms[m]; return s / 11.0f; }());
 
-    /* 9b. Wet-Path Limiter Explicitly Enabled (ON 95%/70%) verification on Plate */
-    widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
-    widesky::dsp_set_param(dsp, WS_P_STATE, (float)ws_pack_state_lim(WS_STATE_REVERB_ON, 1u, 95u, 70u));
-    widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)WS_M_PLATE);
-    widesky::dsp_set_param(dsp, WS_P_MIX, 100.0f);
-    widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
-    dsp.s_mix = 100.0f; dsp.s_predelay_smp = 0.0f; dsp.fading = 0;
-    widesky::dsp_clear_buffers(dsp);
-    for (int pos = 0; pos < hot_len; pos += 64) {
-        widesky::dsp_process(dsp, hot_in.data() + pos, hot_out.data() + pos, (uint32_t)std::min(64, hot_len - pos));
+    /* 9b. Item 10: Post-trim Limiter (ON, Ceiling 50%, Knee 70%) proportional soft knee & ~350 ms GR hold */
+    {
+        std::printf("\n[Item 10: Post-Trim Limiter (ON, Ceiling 50%%, Knee 70%% -> knee start 0.35)]\n");
+        uint32_t lh = 0u, o95 = 0u; float gr = 0.0f;
+        float y_below = widesky::ws_wet_limiter(0.30f, 1, 0.50f, 0.70f, &lh, &o95, &gr);
+        check(std::fabs(y_below - 0.30f) < 1e-6f && lh == 0u, "Limiter linear below proportional knee (0.30 < 0.35)");
+        float y_knee = widesky::ws_wet_limiter(0.45f, 1, 0.50f, 0.70f, &lh, &o95, &gr);
+        check(y_knee > 0.35f && y_knee < 0.50f && y_knee < 0.45f && gr > 0.0f,
+              "Limiter soft-reduces inside knee at 50%/70% (no degenerate hard clip)");
+        float y_hot = widesky::ws_wet_limiter(1.20f, 1, 0.50f, 0.70f, &lh, &o95, &gr);
+        check(y_hot <= 0.5001f && gr > 0.50f, "Limiter clamps loud wet 1.20 <= 0.50 with GR > 50%");
+        std::printf("  Curve 50%%/70%%: in=0.30->%.3f | in=0.45->%.3f | in=1.20->%.3f (gr=%.1f%%)\n", y_below, y_knee, y_hot, gr * 100.0f);
+
+        /* Run loud 0.95+1.8 harmonic signal into Plate & Chorale & Magneto @ Ceiling 50%, Knee 70% */
+        std::vector<float> loud_in(hot_len, 0.0f), loud_out(hot_len, 0.0f);
+        for (int i = 0; i < hot_len; ++i) {
+            loud_in[i] = 1.6f * (0.65f * std::sin(2.0f * 3.14159265f * 220.0f * i / sr) +
+                                 0.35f * std::sin(2.0f * 3.14159265f * 330.0f * i / sr));
+        }
+        const uint32_t lm_list[3] = { WS_M_PLATE, WS_M_CHORALE, WS_M_MAGNETO };
+        for (uint32_t k = 0; k < 3u; ++k) {
+            uint32_t lm = lm_list[k];
+            widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+            widesky::dsp_set_param(dsp, WS_P_STATE, (float)ws_pack_state_lim(WS_STATE_REVERB_ON, 1u, 50u, 70u));
+            widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)lm);
+            widesky::dsp_set_param(dsp, WS_P_MIX, 100.0f);
+            widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
+            dsp.s_mix = 100.0f; dsp.s_predelay_smp = 0.0f; dsp.fading = 0;
+            widesky::dsp_clear_buffers(dsp);
+            dsp.tank_silent = 0u;
+            for (int pos = 0; pos < hot_len; pos += 64) {
+                widesky::dsp_process(dsp, loud_in.data() + pos, loud_out.data() + pos, (uint32_t)std::min(64, hot_len - pos));
+            }
+            float gr_peak = dsp.lim_gr;
+            /* Run 100 ms of silence to verify Hit meter stays clearly visible (~350 ms release) */
+            std::vector<float> sil(4800, 0.0f), sil_out(4800, 0.0f);
+            for (int pos = 0; pos < 4800; pos += 64) {
+                widesky::dsp_process(dsp, sil.data() + pos, sil_out.data() + pos, (uint32_t)std::min(64, 4800 - pos));
+            }
+            check(dsp.limiter_enabled == 1 && dsp.limiter_hits > 0u && gr_peak > 0.05f,
+                  "Post-trim limiter ON 50%/70% engages & reports GR");
+            check(dsp.wet_peak <= 0.5005f, "Post-limiter wet_peak stays <= 0.50 ceiling");
+            check(dsp.lim_gr > gr_peak * 0.50f, "Hit meter GR stays >50% of peak after 100 ms");
+            std::printf("  %-11s pre_pk=%.3f post_pk=%.3f lim_hits=%u gr_end=%.1f%% gr_after_100ms=%.1f%%\n",
+                        kWsMachines[lm].name, dsp.wet_peak_pre, dsp.wet_peak, dsp.limiter_hits,
+                        gr_peak * 100.0f, dsp.lim_gr * 100.0f);
+        }
     }
-    check(dsp.limiter_enabled == 1 && dsp.limiter_hits > 0u && dsp.lim_gr > 0.0f,
-          "Plate engages wet limiter & reports GR when enabled");
-    std::printf("  [Plate Lim ON 95%%/70%%] wet_peak=%.3f, >0.95_hits=%u, bound_±2.0_hits=%u, lim_hits=%u, gr=%.2f%%\n",
-                dsp.wet_peak, dsp.clip_over_95_hits, dsp.wet_bound_hits, dsp.limiter_hits, dsp.lim_gr * 100.0f);
 
     /* 10. Bounded Machine-Switch Test: Room -> Chorale -> Cloud -> Magneto -> Reflections */
     std::printf("\n[Bounded Incremental Machine-Switch Test]\n");
@@ -390,6 +427,106 @@ int main()
         }
         std::printf("  -> %-11s max_clear/blk=%4u (<=%u), NaN=%d, tail_E=%.4f\n",
                     kWsMachines[m].name, dsp.max_clear_per_block, widesky::kClearChunkFloats, sw_nans, wet_energy);
+    }
+
+    /* 11. Item 3: Idle Silence Test (10 s zero input, all 12 machines, Lim OFF & ON) */
+    std::printf("\n[Item 3: 10 s Idle Silence Test (0 input, all 12 machines, Lim OFF & ON)]\n");
+    {
+        std::vector<float> z_in(64, 0.0f), z_out(64, 0.0f);
+        uint32_t idle_blks = (uint32_t)(sr * 10.0f / 64.0f);
+        float max_pk_all = 0.0f; int total_nans = 0;
+        for (uint32_t m = 0; m < WIDESKY_MACHINE_COUNT; ++m) {
+            for (uint32_t lim_on = 0; lim_on <= 1u; ++lim_on) {
+                widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+                widesky::dsp_set_param(dsp, WS_P_STATE, (float)ws_pack_state_lim(WS_STATE_REVERB_ON, lim_on, 50u, 70u));
+                widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)m);
+                widesky::dsp_clear_buffers(dsp);
+                float pk = 0.0f;
+                for (uint32_t b = 0; b < idle_blks; ++b) {
+                    widesky::dsp_process(dsp, z_in.data(), z_out.data(), 64u);
+                    for (int i = 0; i < 64; ++i) {
+                        if (!std::isfinite(z_out[i])) total_nans++;
+                        float a = std::fabs(z_out[i]);
+                        if (a > pk) pk = a;
+                    }
+                }
+                if (pk > max_pk_all) max_pk_all = pk;
+                check(pk < 1e-6f, "Idle 10s silence peak < 1e-6");
+            }
+        }
+        check(total_nans == 0, "Idle 10s zero NaN/Inf");
+        std::printf("  All 12 x 2 (Lim OFF/ON): max_peak=%.8f, NaN=%d\n", max_pk_all, total_nans);
+    }
+
+    /* 12. Item 5: Zero-Sample Dry Latency Test (Mix 0, Reverb OFF, Lim OFF, Pre-delay 1500 ms) */
+    std::printf("\n[Item 5: Zero-Sample Dry Latency Test (Mix 0, Reverb OFF, Lim OFF, Pre-delay 1500 ms)]\n");
+    {
+        std::vector<float> li(256, 0.0f), lo(256, 0.0f);
+        li[100] = 0.85f;
+        for (uint32_t m = 0; m < WIDESKY_MACHINE_COUNT; ++m) {
+            widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+            widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)m);
+            widesky::dsp_set_param(dsp, WS_P_MIX, 0.0f);
+            widesky::dsp_set_param(dsp, WS_P_PREDELAY, 1500.0f);
+            widesky::dsp_set_param(dsp, WS_P_STATE, (float)ws_pack_state_lim(0u, 0u, 95u, 70u));
+            widesky::dsp_clear_buffers(dsp);
+            widesky::dsp_process(dsp, li.data(), lo.data(), 256u);
+            float err_max = 0.0f;
+            for (int i = 0; i < 256; ++i) {
+                float e = std::fabs(lo[i] - li[i]);
+                if (e > err_max) err_max = e;
+            }
+            check(err_max < 1e-6f, "0-sample exact dry latency (Mix 0, Rev OFF, PD 1500 ms)");
+        }
+        std::printf("  All 12 machines: impulse at sample 100 -> out[100] exact 0.85 (latency = 0 samples)\n");
+    }
+
+    /* 13. Items 6, 7, 9: Infinite OFF, Freeze OFF, and Reverb OFF Fade-to-Silence Tests */
+    std::printf("\n[Items 6, 7, 9: Hold & Reverb-OFF Fade-to-Silence Tests (Cloud 50 s)]\n");
+    {
+        auto run_fade_test = [&](const char *label, uint32_t hold_state, uint32_t off_state) {
+            widesky::dsp_init(dsp, sr, pd.data(), arena.data(), aux.data());
+            widesky::dsp_set_param(dsp, WS_P_MACHINE, (float)WS_M_CLOUD);
+            widesky::dsp_set_param(dsp, WS_P_DECAY, 50000.0f);
+            widesky::dsp_set_param(dsp, WS_P_PREDELAY, 0.0f);
+            widesky::dsp_set_param(dsp, WS_P_MIX, 75.0f);
+            widesky::dsp_set_param(dsp, WS_P_STATE, (float)WS_STATE_REVERB_ON);
+            widesky::dsp_clear_buffers(dsp);
+            dsp.s_mix = 75.0f; dsp.s_predelay_smp = 0.0f;
+            std::vector<float> bi(64, 0.0f), bo(64, 0.0f);
+            /* Excite Cloud tank for 0.5 s BEFORE latching Freeze/Infinite */
+            for (int b = 0; b < 375; ++b) {
+                for (int i = 0; i < 64; ++i) bi[i] = 0.6f * std::sin(2.0f * 3.14159265f * 220.0f * (b * 64 + i) / sr);
+                widesky::dsp_process(dsp, bi.data(), bo.data(), 64u);
+            }
+            /* Latch Freeze or Infinite and hold for 150 ms with 0 input */
+            widesky::dsp_set_param(dsp, WS_P_STATE, (float)hold_state);
+            std::fill(bi.begin(), bi.end(), 0.0f);
+            for (int b = 0; b < 112; ++b) widesky::dsp_process(dsp, bi.data(), bo.data(), 64u);
+            /* Release hold (or Reverb OFF) and confirm dry passes while wet fades smoothly to 0 */
+            widesky::dsp_set_param(dsp, WS_P_STATE, (float)off_state);
+            check((dsp.packed_state & (WS_STATE_FREEZE | WS_STATE_INFINITE)) == 0u,
+                  "Release/Reverb-OFF clears Freeze & Infinite bits");
+            std::fill(bi.begin(), bi.end(), 0.0f);
+            double e_early = 0.0, e_late = 0.0;
+            for (int b = 0; b < 450; ++b) { /* 600 ms total: 250 ms fade + ~100 ms bounded clear + silent */
+                widesky::dsp_process(dsp, bi.data(), bo.data(), 64u);
+                double e = 0.0; for (float x : bo) e += (double)x * x;
+                if (b < 15) e_early += e;
+                if (b >= 300) e_late += e;
+            }
+            /* Verify dry signal still passes cleanly (no whole-unit silence!) */
+            std::vector<float> di(64, 0.4f), dout(64, 0.0f);
+            widesky::dsp_process(dsp, di.data(), dout.data(), 64u);
+            check(e_early > 1e-6 && e_late < 1e-8, "Held wet sound fades cleanly to silence");
+            check(std::fabs(dout[32] - 0.4f) < 0.02f, "Dry continues at unity after fade (no whole-unit silence)");
+            std::printf("  %-18s early_E=%.4f -> late_E=%.8f, dry_pass=%.3f (expect ~0.400)\n",
+                        label, e_early, e_late, dout[32]);
+        };
+        run_fade_test("Infinite OFF (6)",  WS_STATE_REVERB_ON | WS_STATE_INFINITE, WS_STATE_REVERB_ON);
+        run_fade_test("Freeze OFF (7)",    WS_STATE_REVERB_ON | WS_STATE_FREEZE,   WS_STATE_REVERB_ON);
+        run_fade_test("RevOFF+Freeze (9)", WS_STATE_REVERB_ON | WS_STATE_FREEZE,   0u);
+        run_fade_test("RevOFF+Inf (9)",    WS_STATE_REVERB_ON | WS_STATE_INFINITE, 0u);
     }
 
     std::printf("\n=== SUMMARY: %d passed, %d failed ===\n", g_pass, g_fail);

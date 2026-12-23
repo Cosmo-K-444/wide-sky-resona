@@ -121,8 +121,15 @@ struct AppState {
     uint8_t       lim_gr_pct;
     uint32_t      idle_ms;
     uint32_t      viz_t_ms;
+    uint32_t      viz_accum_ms;
     uint8_t       viz_active;
     float         viz_hit;
+    uint32_t      uptime_ms;
+    uint32_t      store_dirty_ms;
+    uint8_t       store_dirty;
+    uint32_t      block_frames;
+    uint32_t      sample_rate;
+    uint32_t      midi_send_err;
     int16_t       sin_lut[256];
     Particle      particles[kParticleCount];
 };
@@ -200,7 +207,14 @@ int store_save(AppState *s)
     }
     s->store_writes++;
     s->store_ok = 1;
+    s->store_dirty = 0u;
     return RESONA_OK;
+}
+
+void mark_store_dirty(AppState *s)
+{
+    s->store_dirty = 1u;
+    s->store_dirty_ms = s->uptime_ms + 500u;
 }
 
 void init_factory_store(AppState *s)
@@ -496,7 +510,7 @@ void switch_machine_manual(AppState *s, uint32_t new_m)
     s->store.live.core[WS_P_PREDELAY] = kWsMachines[new_m].fac_predelay_ms;
     /* Push machine + clamped decay + factory pre-delay + remembered 5 controls */
     push_all_live(s);
-    store_save(s);
+    mark_store_dirty(s);
     s->dirty = 1;
 }
 
@@ -542,17 +556,26 @@ float accel_step(AppState *s, uint32_t param_id, uint32_t unit_kind,
 }
 
 /* ---- SysEx Sending Helpers (2-chunk preset/live < 256 B) ------------------ */
-void send_sysex_raw(uint32_t port, uint8_t cmd, uint8_t seq, const uint8_t *raw, uint32_t raw_len)
+void send_sysex_raw(AppState *s, uint32_t port, uint8_t cmd, uint8_t seq, const uint8_t *raw, uint32_t raw_len)
 {
     uint8_t frame[WS_SYSEX_MAX_FRAME];
     uint32_t n = ws_sysex_build(cmd, seq, raw, raw_len, frame, sizeof(frame));
-    if (n > 0u) P->midi_send(port, frame, n);
+    if (n > 0u) {
+        int rc = P->midi_send(port, frame, n);
+        if (rc != RESONA_OK) {
+            s->midi_send_err++;
+            char msg[64];
+            P->format(msg, sizeof(msg), "WideSky midi_send port %u cmd 0x%x err %d",
+                      (unsigned)port, (unsigned)cmd, rc);
+            P->log(msg);
+        }
+    }
 }
 
-void send_ack(uint32_t port, uint8_t seq, uint8_t orig_cmd, uint8_t err, uint8_t d0, uint8_t d1)
+void send_ack(AppState *s, uint32_t port, uint8_t seq, uint8_t orig_cmd, uint8_t err, uint8_t d0, uint8_t d1)
 {
     uint8_t raw[4] = {orig_cmd, err, d0, d1};
-    send_sysex_raw(port, WS_CMD_ACK, seq, raw, 4u);
+    send_sysex_raw(s, port, WS_CMD_ACK, seq, raw, 4u);
 }
 
 /* Proper member-based chunk senders */
@@ -575,7 +598,7 @@ void tx_preset_pair(AppState *s, uint32_t port, uint8_t seq, uint32_t slot)
     uint32_t off = 24u;
     for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { ws_put_f32_le(c0 + off, pr->snap.core[i]); off += 4u; }
     for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { ws_put_f32_le(c0 + off, pr->snap.ctrls[i]); off += 4u; }
-    send_sysex_raw(port, WS_CMD_PRESET_DATA, seq, c0, WS_PRESET_CHUNK0_RAW);
+    send_sysex_raw(s, port, WS_CMD_PRESET_DATA, seq, c0, WS_PRESET_CHUNK0_RAW);
 
     uint8_t c1[WS_PRESET_CHUNK1_RAW];
     c1[0] = (uint8_t)slot;
@@ -587,7 +610,7 @@ void tx_preset_pair(AppState *s, uint32_t port, uint8_t seq, uint32_t slot)
         ws_put_f32_le(c1 + off, pr->snap.ctrls[WS_PRESET_CHUNK0_CTRLS + i]);
         off += 4u;
     }
-    send_sysex_raw(port, WS_CMD_PRESET_DATA, seq, c1, WS_PRESET_CHUNK1_RAW);
+    send_sysex_raw(s, port, WS_CMD_PRESET_DATA, seq, c1, WS_PRESET_CHUNK1_RAW);
 }
 
 void tx_live_pair(AppState *s, uint32_t port, uint8_t seq)
@@ -604,7 +627,7 @@ void tx_live_pair(AppState *s, uint32_t port, uint8_t seq)
     uint32_t off = 6u;
     for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { ws_put_f32_le(c0 + off, s->store.live.core[i]); off += 4u; }
     for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { ws_put_f32_le(c0 + off, s->store.live.ctrls[i]); off += 4u; }
-    send_sysex_raw(port, WS_CMD_LIVE_DATA, seq, c0, WS_LIVE_CHUNK0_RAW);
+    send_sysex_raw(s, port, WS_CMD_LIVE_DATA, seq, c0, WS_LIVE_CHUNK0_RAW);
 
     uint8_t c1[WS_LIVE_CHUNK1_RAW];
     c1[0] = 1u;
@@ -614,7 +637,7 @@ void tx_live_pair(AppState *s, uint32_t port, uint8_t seq)
         ws_put_f32_le(c1 + off, s->store.live.ctrls[WS_PRESET_CHUNK0_CTRLS + i]);
         off += 4u;
     }
-    send_sysex_raw(port, WS_CMD_LIVE_DATA, seq, c1, WS_LIVE_CHUNK1_RAW);
+    send_sysex_raw(s, port, WS_CMD_LIVE_DATA, seq, c1, WS_LIVE_CHUNK1_RAW);
 }
 
 void tx_info(AppState *s, uint32_t port, uint8_t seq)
@@ -639,7 +662,7 @@ void tx_info(AppState *s, uint32_t port, uint8_t seq)
     raw[12] = lc;
     raw[13] = lk;
     raw[14] = s->lim_gr_pct;
-    send_sysex_raw(port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
+    send_sysex_raw(s, port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
 }
 
 /* ---- SysEx Command Handler (channel-independent!) ------------------------- */
@@ -651,7 +674,7 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
     int perr = ws_sysex_parse(data, len, &cmd, &seq, raw, sizeof(raw), &raw_len);
     if (perr != WS_ERR_OK) {
         if (len >= 6u && data[1] == WS_SYSEX_ID0 && data[2] == WS_SYSEX_ID1 && data[3] == WS_SYSEX_ID2) {
-            send_ack(port, len > 6u ? data[6] : 0u, data[5], (uint8_t)perr, 0u, 0u);
+            send_ack(s, port, len > 6u ? data[6] : 0u, data[5], (uint8_t)perr, 0u, 0u);
         }
         return;
     }
@@ -659,40 +682,40 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
     switch (cmd) {
         case WS_CMD_GET_INFO:
             tx_info(s, port, seq);
-            send_ack(port, seq, cmd, WS_ERR_OK, 0u, 0u);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, 0u, 0u);
             break;
 
         case WS_CMD_READ_LIVE:
             tx_live_pair(s, port, seq);
-            send_ack(port, seq, cmd, WS_ERR_OK, 0u, 0u);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, 0u, 0u);
             break;
 
         case WS_CMD_READ_ONE:
             if (raw_len < 1u || raw[0] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             tx_preset_pair(s, port, seq, raw[0]);
-            send_ack(port, seq, cmd, WS_ERR_OK, raw[0], 0u);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, raw[0], 0u);
             break;
 
         case WS_CMD_READ_ALL:
             for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) {
                 tx_preset_pair(s, port, seq, i);
             }
-            send_ack(port, seq, cmd, WS_ERR_OK, (uint8_t)WIDESKY_PRESET_COUNT, 0u);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, (uint8_t)WIDESKY_PRESET_COUNT, 0u);
             break;
 
         case WS_CMD_WRITE_ONE:
         case WS_CMD_WRITE_ALL: {
-            if (raw_len < 4u) { send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, 0u); break; }
+            if (raw_len < 4u) { send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, 0u); break; }
             uint8_t slot = raw[0], total = raw[1], cidx = raw[2], ccnt = raw[3];
             if (slot >= WIDESKY_PRESET_COUNT || total != WIDESKY_PRESET_COUNT || ccnt != 2u || cidx >= 2u) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, slot, cidx);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, slot, cidx);
                 break;
             }
             if (cidx == 0u) {
-                if (raw_len != WS_PRESET_CHUNK0_RAW) { send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, slot, 0u); break; }
+                if (raw_len != WS_PRESET_CHUNK0_RAW) { send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, slot, 0u); break; }
                 s->rx_preset.active = 1;
                 s->rx_preset.slot = slot;
                 s->rx_preset.has_mask = 1u;
@@ -704,10 +727,10 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 uint32_t off = 24u;
                 for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { s->rx_preset.snap.core[i] = ws_get_f32_le(raw + off); off += 4u; }
                 for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { s->rx_preset.snap.ctrls[i] = ws_get_f32_le(raw + off); off += 4u; }
-                send_ack(port, seq, cmd, WS_ERR_OK, slot, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_OK, slot, 0u);
             } else {
                 if (!s->rx_preset.active || s->rx_preset.slot != slot || s->rx_preset.has_mask != 1u || raw_len != WS_PRESET_CHUNK1_RAW) {
-                    send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, slot, 1u);
+                    send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, slot, 1u);
                     break;
                 }
                 uint32_t off = 4u;
@@ -717,11 +740,11 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 }
                 s->rx_preset.active = 0;
                 if (!name_valid(s->rx_preset.name, WIDESKY_NAME_MAX)) {
-                    send_ack(port, seq, cmd, WS_ERR_BAD_NAME, slot, 1u);
+                    send_ack(s, port, seq, cmd, WS_ERR_BAD_NAME, slot, 1u);
                     break;
                 }
                 if (s->rx_preset.used && !validate_snapshot(&s->rx_preset.snap)) {
-                    send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, slot, 1u);
+                    send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, slot, 1u);
                     break;
                 }
                 /* Guard 7 rejected: direct overwrite, no warning */
@@ -733,19 +756,19 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 dst->lim_knee = s->rx_preset.lim_knee;
                 dst->snap = s->rx_preset.snap;
                 if (store_save(s) != RESONA_OK) {
-                    send_ack(port, seq, cmd, WS_ERR_STORAGE, slot, 1u);
+                    send_ack(s, port, seq, cmd, WS_ERR_STORAGE, slot, 1u);
                     break;
                 }
-                send_ack(port, seq, cmd, WS_ERR_OK, slot, 1u);
+                send_ack(s, port, seq, cmd, WS_ERR_OK, slot, 1u);
                 s->dirty = 1;
             }
             break;
         }
 
         case WS_CMD_WRITE_LIVE: {
-            if (raw_len < 2u) { send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, 0u); break; }
+            if (raw_len < 2u) { send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, 0u); break; }
             uint8_t cidx = raw[0], ccnt = raw[1];
-            if (ccnt != 2u || cidx >= 2u) { send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, cidx); break; }
+            if (ccnt != 2u || cidx >= 2u) { send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, cidx); break; }
             if (cidx == 0u && raw_len == WS_LIVE_CHUNK0_RAW) {
                 s->rx_live.active = 1; s->rx_live.has_mask = 1u;
                 s->rx_live.lim_on   = raw[3] ? 1u : 0u;
@@ -754,7 +777,7 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 uint32_t off = 6u;
                 for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { s->rx_live.snap.core[i] = ws_get_f32_le(raw + off); off += 4u; }
                 for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { s->rx_live.snap.ctrls[i] = ws_get_f32_le(raw + off); off += 4u; }
-                send_ack(port, seq, cmd, WS_ERR_OK, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_OK, 0u, 0u);
             } else if (cidx == 1u && s->rx_live.active && raw_len == WS_LIVE_CHUNK1_RAW) {
                 uint32_t off = 2u;
                 for (uint32_t i = 0; i < WS_PRESET_CHUNK1_CTRLS; ++i) {
@@ -763,29 +786,29 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 }
                 s->rx_live.active = 0;
                 if (!validate_snapshot(&s->rx_live.snap)) {
-                    send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 1u);
+                    send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 1u);
                     break;
                 }
                 s->store.live = s->rx_live.snap;
                 set_live_limiter(s, s->rx_live.lim_on, s->rx_live.lim_ceil, s->rx_live.lim_knee);
                 push_all_live(s);
                 store_save(s);
-                send_ack(port, seq, cmd, WS_ERR_OK, 0u, 1u);
+                send_ack(s, port, seq, cmd, WS_ERR_OK, 0u, 1u);
                 s->dirty = 1;
             } else {
-                send_ack(port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, cidx);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, 0u, cidx);
             }
             break;
         }
 
         case WS_CMD_LIVE_PARAM: {
             if (raw_len < 5u || raw[0] >= WIDESKY_MODULE_PARAMS) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u);
                 break;
             }
             uint32_t idx = raw[0];
             float v = ws_get_f32_le(raw + 1u);
-            if (!is_finite_f(v)) { send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, (uint8_t)idx, 0u); break; }
+            if (!is_finite_f(v)) { send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, (uint8_t)idx, 0u); break; }
             if (idx == WS_P_MACHINE) {
                 uint32_t nm = (uint32_t)(ws_clampf(v, 0.0f, 11.0f) + 0.5f);
                 switch_machine_manual(s, nm);
@@ -794,30 +817,30 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 v = ws_clampf(v, kWsMachines[m].decay_min_ms, kWsMachines[m].decay_max_ms);
                 s->store.live.core[WS_P_DECAY] = v;
                 push_param(s, WS_P_DECAY, v);
-                store_save(s);
+                mark_store_dirty(s);
             } else if (idx == WS_P_PREDELAY) {
                 v = ws_clampf(v, 0.0f, WS_PREDELAY_MAX_MS);
                 s->store.live.core[WS_P_PREDELAY] = v;
                 push_param(s, WS_P_PREDELAY, v);
-                store_save(s);
+                mark_store_dirty(s);
             } else if (idx == WS_P_MIX || idx == WS_P_TONE || idx == WS_P_MOD) {
                 v = ws_clampf(v, 0.0f, 100.0f);
                 s->store.live.core[idx] = v;
                 push_param(s, idx, v);
-                store_save(s);
+                mark_store_dirty(s);
             } else if (idx >= WS_P_CTRL1 && idx <= WS_P_CTRL5) {
                 uint32_t m = cur_machine(s);
                 uint32_t c = idx - WS_P_CTRL1;
                 v = ws_clamp_ctrl(m, c, v, nullptr);
                 s->store.live.ctrls[m * 5u + c] = v;
                 push_param(s, idx, v);
-                store_save(s);
+                mark_store_dirty(s);
             } else if (idx == WS_P_STATE) {
                 int clamped = 0;
                 uint32_t st = ws_normalize_state((uint32_t)(ws_clampf(v, 0.0f, 7.0f) + 0.5f), &clamped);
                 s->store.live.core[WS_CORE_STATE] = (float)st;
                 push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                store_save(s);
+                mark_store_dirty(s);
             }
             /* Read back true clamped value in reply */
             uint8_t rb[5];
@@ -826,100 +849,102 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                        : (idx == WS_P_STATE) ? s->store.live.core[WS_CORE_STATE]
                        : s->store.live.ctrls[cur_machine(s) * 5u + (idx - WS_P_CTRL1)];
             ws_put_f32_le(rb + 1u, outv);
-            send_ack(port, seq, cmd, WS_ERR_OK, (uint8_t)idx, 0u);
-            send_sysex_raw(port, WS_CMD_LIVE_PARAM, seq, rb, 5u);
+            send_sysex_raw(s, port, WS_CMD_LIVE_PARAM, seq, rb, 5u);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, (uint8_t)idx, 0u);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_SET_STATE: {
-            if (raw_len < 1u) { send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u); break; }
+            if (raw_len < 1u) { send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u); break; }
             int clamped = 0;
             uint32_t st = ws_normalize_state(raw[0], &clamped);
             s->store.live.core[WS_CORE_STATE] = (float)st;
             push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-            store_save(s);
-            send_ack(port, seq, cmd, WS_ERR_OK, (uint8_t)st, (uint8_t)clamped);
+            mark_store_dirty(s);
+            tx_info(s, port, seq);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, (uint8_t)st, (uint8_t)clamped);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_SET_LIMITER: {
-            if (raw_len < 3u) { send_ack(port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u); break; }
+            if (raw_len < 3u) { send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u); break; }
             uint8_t lon = raw[0] ? 1u : 0u;
             uint8_t lc  = raw[1] < WS_LIM_CEIL_MIN ? (uint8_t)WS_LIM_CEIL_MIN : (raw[1] > WS_LIM_CEIL_MAX ? (uint8_t)WS_LIM_CEIL_MAX : raw[1]);
             uint8_t lk  = raw[2] > WS_LIM_KNEE_MAX ? (uint8_t)WS_LIM_KNEE_MAX : raw[2];
             set_live_limiter(s, lon, lc, lk);
+            if (!lon) s->lim_gr_pct = 0u;
             push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-            store_save(s);
-            send_ack(port, seq, cmd, WS_ERR_OK, lon, lc);
+            mark_store_dirty(s);
             tx_info(s, port, seq);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, lon, lc);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_LOAD_PRESET: {
             if (raw_len < 1u || raw[0] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             int rc = load_preset_slot(s, raw[0]);
-            send_ack(port, seq, cmd, (uint8_t)rc, raw[0], 0u);
+            send_ack(s, port, seq, cmd, (uint8_t)rc, raw[0], 0u);
             if (rc == WS_ERR_OK) tx_live_pair(s, port, seq);
             break;
         }
 
         case WS_CMD_RENAME: {
             if (raw_len < 2u || raw[0] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             uint8_t slot = raw[0], nlen = raw[1];
             if (nlen > WIDESKY_NAME_MAX || raw_len < (uint32_t)(2u + nlen)) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_NAME, slot, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_NAME, slot, 0u);
                 break;
             }
             if (!name_valid((const char *)(raw + 2u), nlen)) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_NAME, slot, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_NAME, slot, 0u);
                 break;
             }
             for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) {
                 s->store.presets[slot].name[i] = (i < nlen) ? (char)raw[2u + i] : '\0';
             }
             int rc = store_save(s);
-            send_ack(port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, slot, nlen);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, slot, nlen);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_DELETE: {
             if (raw_len < 1u || raw[0] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             s->store.presets[raw[0]].used = 0u;
             for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) s->store.presets[raw[0]].name[i] = '\0';
             int rc = store_save(s);
-            send_ack(port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_COPY_PRESET: {
             if (raw_len < 2u || raw[0] >= WIDESKY_PRESET_COUNT || raw[1] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             s->store.presets[raw[1]] = s->store.presets[raw[0]];
             int rc = store_save(s);
-            send_ack(port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_REORDER: {
             if (raw_len < 2u || raw[0] >= WIDESKY_PRESET_COUNT || raw[1] >= WIDESKY_PRESET_COUNT) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_SLOT, 0u, 0u);
                 break;
             }
             ws_preset_record tmp = s->store.presets[raw[0]];
@@ -930,25 +955,25 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             }
             s->store.presets[raw[1]] = tmp;
             int rc = store_save(s);
-            send_ack(port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
             s->dirty = 1;
             break;
         }
 
         case WS_CMD_SET_MIDI_CH: {
             if (raw_len < 1u || raw[0] > 16u) {
-                send_ack(port, seq, cmd, WS_ERR_BAD_MIDI_CH, 0u, 0u);
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_MIDI_CH, 0u, 0u);
                 break;
             }
             int rc = P->setting_set(RESONA_SETTING_MIDI_CHANNEL, (int32_t)raw[0]);
             if (rc == RESONA_OK) s->midi_channel = (int32_t)raw[0];
-            send_ack(port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
             s->dirty = 1;
             break;
         }
 
         default:
-            send_ack(port, seq, cmd, WS_ERR_BAD_CMD, 0u, 0u);
+            send_ack(s, port, seq, cmd, WS_ERR_BAD_CMD, 0u, 0u);
             break;
     }
 }
@@ -998,35 +1023,35 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 float d = ws_cc_to_decay_ms(m, val, resona_log2f, resona_exp2f);
                 s->store.live.core[WS_P_DECAY] = d;
                 push_param(s, WS_P_DECAY, d);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_PREDELAY: {
                 float pd = ws_cc_to_predelay_ms(val);
                 s->store.live.core[WS_P_PREDELAY] = pd;
                 push_param(s, WS_P_PREDELAY, pd);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_MIX: {
                 float v = (float)val * (100.0f / 127.0f);
                 s->store.live.core[WS_P_MIX] = v;
                 push_param(s, WS_P_MIX, v);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_TONE: {
                 float v = (float)val * (100.0f / 127.0f);
                 s->store.live.core[WS_P_TONE] = v;
                 push_param(s, WS_P_TONE, v);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_MOD: {
                 float v = (float)val * (100.0f / 127.0f);
                 s->store.live.core[WS_P_MOD] = v;
                 push_param(s, WS_P_MOD, v);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_CTRL1: case WS_CC_CTRL2: case WS_CC_CTRL3:
@@ -1043,25 +1068,35 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 }
                 s->store.live.ctrls[m * 5u + c] = v;
                 push_param(s, WS_P_CTRL1 + c, v);
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_FREEZE: {
                 uint32_t st = cur_packed_state(s);
-                if (val >= 64u) st = (st & ~WS_STATE_INFINITE) | WS_STATE_FREEZE;
-                else            st &= ~WS_STATE_FREEZE;
+                if (val >= 64u) {
+                    if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); break; }
+                    st = (st & ~WS_STATE_INFINITE) | WS_STATE_FREEZE;
+                } else {
+                    st &= ~WS_STATE_FREEZE;
+                }
+                st = ws_normalize_state(st, nullptr);
                 s->store.live.core[WS_CORE_STATE] = (float)st;
                 push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             case WS_CC_INFINITE: {
                 uint32_t st = cur_packed_state(s);
-                if (val >= 64u) st = (st & ~WS_STATE_FREEZE) | WS_STATE_INFINITE;
-                else            st &= ~WS_STATE_INFINITE;
+                if (val >= 64u) {
+                    if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); break; }
+                    st = (st & ~WS_STATE_FREEZE) | WS_STATE_INFINITE;
+                } else {
+                    st &= ~WS_STATE_INFINITE;
+                }
+                st = ws_normalize_state(st, nullptr);
                 s->store.live.core[WS_CORE_STATE] = (float)st;
                 push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                store_save(s);
+                mark_store_dirty(s);
                 break;
             }
             default:
@@ -1138,8 +1173,16 @@ void draw_footer(AppState *s, resona_ui *ui)
         for (uint32_t i = 0; i < PAGE_COUNT; ++i) {
             ui->text(ui->ctx, 8 + (int)i * 68, 158, 1, i == s->page ? kColAccent : kColMuted, tabs[i]);
         }
-        if (s->push_fail_count > 0u) ui->text(ui->ctx, 282, 158, 1, kColWarn, "PERR");
-        else ui->text(ui->ctx, 282, 158, 1, kColMuted, "LIM:0");
+        if (s->push_fail_count > 0u) {
+            ui->text(ui->ctx, 282, 158, 1, kColWarn, "PERR");
+        } else {
+            uint8_t lon = 0u, lc = 95u, lk = 70u;
+            get_live_limiter(s, &lon, &lc, &lk);
+            char lb[16];
+            if (lon) P->format(lb, sizeof(lb), "L:%u%%", (unsigned)s->lim_gr_pct);
+            else     P->format(lb, sizeof(lb), "L:OFF");
+            ui->text(ui->ctx, 276, 158, 1, (lon && s->lim_gr_pct > 0u) ? kColSel : kColMuted, lb);
+        }
     }
 }
 
@@ -1251,7 +1294,9 @@ void draw_screen(AppState *s)
         else     P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
                            (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
         ui->text(ui->ctx, 10, 104, 1, kColMuted, line);
-        ui->text(ui->ctx, 10, 122, 1, kColMuted, "PRESETS: SEL 1x:NEXT  2x:LOAD  CUS:SAVE");
+        P->format(line, sizeof(line), "Audio: %u Hz  Buf: %u frm  TXerr:%u",
+                  (unsigned)s->sample_rate, (unsigned)s->block_frames, (unsigned)s->midi_send_err);
+        ui->text(ui->ctx, 10, 122, 1, s->midi_send_err ? kColWarn : kColMuted, line);
     }
 
     draw_footer(s, ui);
@@ -1266,16 +1311,19 @@ void handle_input(AppState *s, const resona_event *ev)
     if (ev->kind == RESONA_EVENT_LONG) {
         cancel_sel_click(s);
         uint32_t st = cur_packed_state(s);
-        if (ev->input == RESONA_INPUT_CUSTOMIZE) {
+        if ((st & WS_STATE_REVERB_ON) == 0u) {
+            set_status(s, "REVERB OFF");
+        } else if (ev->input == RESONA_INPUT_CUSTOMIZE) {
             st = ws_toggle_freeze(st);
             set_status(s, (st & WS_STATE_FREEZE) ? "FREEZE ON" : "FREEZE RELEASED");
         } else {
             st = ws_toggle_infinite(st);
             set_status(s, (st & WS_STATE_INFINITE) ? "INFINITE ON" : "INFINITE RELEASED");
         }
+        st = ws_normalize_state(st, nullptr);
         s->store.live.core[WS_CORE_STATE] = (float)st;
         push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-        store_save(s);
+        mark_store_dirty(s);
         s->dirty = 1;
         return;
     }
@@ -1410,7 +1458,7 @@ void handle_input(AppState *s, const resona_event *ev)
                     d = ws_clampf(d + delta, kWsMachines[m].decay_min_ms, kWsMachines[m].decay_max_ms);
                     s->store.live.core[WS_P_DECAY] = d;
                     push_param(s, WS_P_DECAY, d);
-                    store_save(s);
+                    mark_store_dirty(s);
                     break;
                 }
                 case 2: {
@@ -1419,7 +1467,7 @@ void handle_input(AppState *s, const resona_event *ev)
                     pd = ws_clampf(pd + delta, 0.0f, WS_PREDELAY_MAX_MS);
                     s->store.live.core[WS_P_PREDELAY] = pd;
                     push_param(s, WS_P_PREDELAY, pd);
-                    store_save(s);
+                    mark_store_dirty(s);
                     break;
                 }
                 case 3:
@@ -1431,14 +1479,15 @@ void handle_input(AppState *s, const resona_event *ev)
                     v = ws_clampf(v + delta, 0.0f, 100.0f);
                     s->store.live.core[pi] = v;
                     push_param(s, pi, v);
-                    store_save(s);
+                    mark_store_dirty(s);
                     break;
                 }
                 case 6: {
-                    uint32_t st = cur_packed_state(s) ^ WS_STATE_REVERB_ON;
+                    uint32_t st = cur_packed_state(s);
+                    st = (st & WS_STATE_REVERB_ON) ? 0u : WS_STATE_REVERB_ON; /* Item 9 */
                     s->store.live.core[WS_CORE_STATE] = (float)st;
                     push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                    store_save(s);
+                    mark_store_dirty(s);
                     break;
                 }
                 default: break;
@@ -1458,7 +1507,7 @@ void handle_input(AppState *s, const resona_event *ev)
             }
             s->store.live.ctrls[m * 5u + c] = v;
             push_param(s, WS_P_CTRL1 + c, v);
-            store_save(s);
+            mark_store_dirty(s);
         }
         s->dirty = 1;
     }
@@ -1583,8 +1632,21 @@ int app_init(void *state, const resona_platform *platform)
     s->lim_gr_pct = 0u;
     s->idle_ms = 0u;
     s->viz_t_ms = 0u;
+    s->viz_accum_ms = 0u;
     s->viz_active = 0u;
     s->viz_hit = 0.0f;
+    s->uptime_ms = 0u;
+    s->store_dirty_ms = 0u;
+    s->store_dirty = 0u;
+    s->block_frames = 0u;
+    s->sample_rate = 48000u;
+    s->midi_send_err = 0u;
+    if (P->device_info) {
+        resona_device_info di{};
+        P->device_info(&di);
+        if (di.block_frames > 0u) s->block_frames = di.block_frames;
+        if (di.sample_rate > 0u) s->sample_rate = di.sample_rate;
+    }
     init_particles(s);
 
     int32_t ch = 1;
@@ -1672,9 +1734,7 @@ void app_event(void *state, const resona_app_event *ev)
         if (s->module_ok && !was_ok) push_all_live(s);
         s->dirty = 1;
     } else if (ev->kind == RESONA_APP_EV_TIMER) {
-        detect_module(s);
         refresh_meters_and_load(s);
-        s->dirty = 1;
     }
 }
 
@@ -1683,8 +1743,13 @@ void app_frame(void *state, uint32_t ms)
     AppState *s = static_cast<AppState *>(state);
     uint32_t dt = (ms > 0u && ms <= 500u) ? ms : 33u;
     s->frame_count++;
+    s->uptime_ms += dt;
     s->viz_t_ms += dt;
-    if ((s->frame_count % 3u) == 0u) {
+    s->viz_accum_ms += dt;
+    if (s->store_dirty && s->uptime_ms >= s->store_dirty_ms) {
+        store_save(s);
+    }
+    if ((s->frame_count % 5u) == 0u) {
         refresh_meters_and_load(s);
     }
     poll_load_job(s);
@@ -1714,8 +1779,14 @@ void app_frame(void *state, uint32_t ms)
     } else {
         s->idle_ms = 0u;
     }
-    if (s->viz_active) draw_visualizer(s);
-    else if (s->dirty) draw_screen(s);
+    if (s->viz_active) {
+        if (s->viz_accum_ms >= 75u) {
+            s->viz_accum_ms = 0u;
+            draw_visualizer(s);
+        }
+    } else if (s->dirty) {
+        draw_screen(s);
+    }
 }
 
 const resona_app kApp = {

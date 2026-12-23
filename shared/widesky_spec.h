@@ -65,6 +65,7 @@ static inline uint32_t ws_pack_state_lim(uint32_t state3, uint32_t lim_on,
                                          uint32_t ceil_pct, uint32_t knee_pct)
 {
     uint32_t s3 = state3 & 7u;
+    if ((s3 & 1u) == 0u) s3 = 0u;          /* Item 9: Reverb OFF clears Freeze & Infinite */
     if ((s3 & 2u) && (s3 & 4u)) s3 &= ~4u; /* Freeze wins */
     uint32_t on = lim_on ? 1u : 0u;
     if (ceil_pct < WS_LIM_CEIL_MIN) ceil_pct = WS_LIM_CEIL_MIN;
@@ -77,6 +78,7 @@ static inline void ws_unpack_state_lim(uint32_t packed, uint32_t *state3,
                                        uint32_t *lim_on, uint32_t *ceil_pct, uint32_t *knee_pct)
 {
     uint32_t s3 = packed & 7u;
+    if ((s3 & 1u) == 0u) s3 = 0u;          /* Item 9: Reverb OFF clears Freeze & Infinite */
     if ((s3 & 2u) && (s3 & 4u)) s3 &= ~4u;
     if (state3) *state3 = s3;
     if (packed < 8u) {
@@ -101,13 +103,17 @@ static inline void ws_unpack_state_lim(uint32_t packed, uint32_t *state3,
 #define WS_STATE_REVERB_ON  0x1u
 #define WS_STATE_FREEZE     0x2u
 #define WS_STATE_INFINITE   0x4u
-/* Valid mutually exclusive states: 0..5. States 6 & 7 forbidden. */
-/* 0: OFF/rel  1: ON/rel  2: OFF/freeze  3: ON/freeze  4: OFF/inf  5: ON/inf */
+/* Valid mutually exclusive states: 0 (OFF/rel), 1 (ON/rel), 3 (ON/freeze), 5 (ON/inf).
+ * Item 9: Reverb OFF clears both Freeze and Infinite (states 2, 4, 6, 7 normalized). */
 
 static inline uint32_t ws_normalize_state(uint32_t raw, int *was_clamped)
 {
     int c = 0;
     if (raw > 7u) { raw &= 7u; c = 1; }
+    if ((raw & WS_STATE_REVERB_ON) == 0u && (raw & (WS_STATE_FREEZE | WS_STATE_INFINITE)) != 0u) {
+        raw = 0u; /* Item 9: Reverb OFF clears Freeze & Infinite */
+        c = 1;
+    }
     if ((raw & WS_STATE_FREEZE) && (raw & WS_STATE_INFINITE)) {
         raw &= ~WS_STATE_INFINITE; /* Freeze takes precedence if corrupt state received */
         c = 1;
@@ -119,12 +125,14 @@ static inline uint32_t ws_normalize_state(uint32_t raw, int *was_clamped)
 static inline uint32_t ws_toggle_freeze(uint32_t state)
 {
     if (state & WS_STATE_FREEZE) return state & ~WS_STATE_FREEZE;
+    if ((state & WS_STATE_REVERB_ON) == 0u) return 0u; /* Item 9 */
     return (state & ~WS_STATE_INFINITE) | WS_STATE_FREEZE;
 }
 
 static inline uint32_t ws_toggle_infinite(uint32_t state)
 {
     if (state & WS_STATE_INFINITE) return state & ~WS_STATE_INFINITE;
+    if ((state & WS_STATE_REVERB_ON) == 0u) return 0u; /* Item 9 */
     return (state & ~WS_STATE_FREEZE) | WS_STATE_INFINITE;
 }
 

@@ -282,7 +282,7 @@ button.statusPad.connected {
   background: #020617;
   border: 1px solid #263142;
   border-radius: 8px;
-  padding: 9px;
+  padding: 9px 9px 14px;
   margin: 0;
   font: 11px/1.45 ui-monospace, Consolas, monospace;
   color: #cbd5e1;
