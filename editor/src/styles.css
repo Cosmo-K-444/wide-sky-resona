@@ -400,3 +400,10 @@ html, body { overflow-anchor: none; }
   .display .machineName { font-size: min(18px, 5svh); }
   .display .decayReadout { font-size: min(12px, 3.3svh); }
 }
+
+/* Medium browser widths: keep Tone and Modulation beside WideSky */
+@media (min-width: 641px) and (max-width: 1500px) and (min-height: 701px) {
+  .midRow { display: grid; grid-template-columns: minmax(300px, 1.5fr) minmax(150px, 1fr) 100px 110px; gap: 12px; align-items: center; justify-items: center; }
+  .midRow .typeBox { width: 100%; }
+  .brand { text-align: center; }
+}
