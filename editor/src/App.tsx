@@ -56,6 +56,8 @@ type Store = {
   log: string[]
   devices: Device[]
   deviceId: string
+  notice: string | null
+  confirmPrompt: { msg: string; resolve: (ok: boolean) => void } | null
   set: (p: Partial<Store>) => void
   addLog: (s: string) => void
 }
@@ -65,12 +67,16 @@ const useStore = create<Store>((set) => ({
   limGr: 0,
   presets: Array.from({ length: 12 }, (_, i) => factory(i)),
   selected: 0, active: 0, channel: 0, status: 'Disconnected', isConn: false,
-  log: [], devices: [], deviceId: '',
+  log: [], devices: [], deviceId: '', notice: null, confirmPrompt: null,
   set: (p) => set(p),
   addLog: (s) => set((st) => ({ log: [...st.log.slice(-199), `[${new Date().toLocaleTimeString()}] ${s}`] })),
 }))
 
 const log = (s: string) => useStore.getState().addLog(s)
+const showNotice = (msg: string) => { log(msg); useStore.getState().set({ notice: msg }) }
+const askConfirm = (msg: string) => new Promise<boolean>((resolve) => {
+  useStore.getState().set({ confirmPrompt: { msg, resolve } })
+})
 const fmt = (v: number) => String(Number(v.toPrecision(7)))
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -450,6 +456,7 @@ async function connectBle() {
     }
     chr.addEventListener('characteristicvaluechanged', bleValueHandler)
     await chr.startNotifications()
+    bleBuf = []
     bleChar = chr
     await verify(dev.name || 'Resona Box')
   } catch (e: any) { log(`Bluetooth error: ${e.message}`) }
@@ -609,7 +616,6 @@ function PresetPanel() {
   const [copySlot, setCopySlot] = useState(0)
   const file = useRef<HTMLInputElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
-  const logEndRef = useRef<HTMLDivElement>(null)
   const nameEditingRef = useRef(false)
   const prevSelRef = useRef(st.selected)
   useEffect(() => {
@@ -650,7 +656,7 @@ function PresetPanel() {
     } catch { log(`Save failed slot ${st.selected + 1}`) }
   }
   const rename = async () => {
-    if (!validName(name)) { alert('Invalid name'); return }
+    if (!validName(name)) { showNotice('Invalid name'); return }
     const presets = [...st.presets]; presets[st.selected] = { ...presets[st.selected], name }
     if (!connected()) { st.set({ presets }); return }
     try {
@@ -720,10 +726,10 @@ function PresetPanel() {
   }
   const imp = async (text: string) => {
     const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    if (lines[0] !== 'WIDESKY_BACKUP_BEGIN' || lines.at(-1) !== 'WIDESKY_BACKUP_END') { alert('Backup rejected'); return }
+    if (lines[0] !== 'WIDESKY_BACKUP_BEGIN' || lines.at(-1) !== 'WIDESKY_BACKUP_END') { showNotice('Backup rejected'); return }
     const ver = Number(lines.find((l) => l.startsWith('version='))?.split('=')[1])
     const cnt = Number(lines.find((l) => l.startsWith('count='))?.split('=')[1])
-    if (!Number.isInteger(ver) || ver > 2 || (ver >= 1 && cnt !== 12)) { alert('Backup rejected'); return }
+    if (!Number.isInteger(ver) || ver > 2 || (ver >= 1 && cnt !== 12)) { showNotice('Backup rejected'); return }
     let fill = 12, drop = 0, clampCount = 0, replace = 0
     const parsed = Array.from({ length: 12 }, (_, i) => factory(i))
     for (const l of lines.filter((x) => x.startsWith('preset='))) {
@@ -731,19 +737,19 @@ function PresetPanel() {
       for (const part of l.split('|')) { const e = part.indexOf('='); kv[part.slice(0, e)] = part.slice(e + 1) }
       const slot = Number(kv.preset) - 1
       if (!Number.isInteger(slot) || slot < 0 || slot > 11) { drop++; continue }
-      if (!validName(kv.name || '')) { alert('Backup rejected'); return }
+      if (!validName(kv.name || '')) { showNotice('Backup rejected'); return }
       let core = (kv.core || '').split(',').map(Number)
       const ctrls = (kv.ctrls || '').split(',').map(Number)
       if (core.length !== 7 || core.some((v: number) => !Number.isFinite(v))) {
         if (ver < 2) { core = [...factory(slot).core]; clampCount++ }
-        else { alert('Backup rejected'); return }
+        else { showNotice('Backup rejected'); return }
       }
-      if (ver >= 1 && (ctrls.length !== 60 || ctrls.some((v: number) => !Number.isFinite(v)))) { alert('Backup rejected'); return }
+      if (ver >= 1 && (ctrls.length !== 60 || ctrls.some((v: number) => !Number.isFinite(v)))) { showNotice('Backup rejected'); return }
       const m = clamp(Math.round(core[0]), 0, 11); if (m !== core[0]) clampCount++; core[0] = m
       const ms = MACHINES[m]
-      if (core[1] < ms.min || core[1] > ms.max) { if (ver < 2) { core[1] = clamp(core[1], ms.min, ms.max); clampCount++ } else { alert('Backup rejected'); return } }
+      if (core[1] < ms.min || core[1] > ms.max) { if (ver < 2) { core[1] = clamp(core[1], ms.min, ms.max); clampCount++ } else { showNotice('Backup rejected'); return } }
       let stVal = Math.round(core[6])
-      if (stVal < 0 || stVal > 7) { if (ver < 2) { stVal &= 7; clampCount++ } else { alert('Backup rejected'); return } }
+      if (stVal < 0 || stVal > 7) { if (ver < 2) { stVal &= 7; clampCount++ } else { showNotice('Backup rejected'); return } }
       if ((stVal & 1) === 0 && (stVal & 6) !== 0) { stVal = 0; clampCount++ }
       else if ((stVal & 2) !== 0 && (stVal & 4) !== 0) { stVal = 3; clampCount++ }
       core[6] = stVal
@@ -762,7 +768,7 @@ function PresetPanel() {
       parsed[slot] = { used: kv.used === '1' ? 1 : 0, name: kv.name, lim, core, ctrls: c }
       fill--; replace++
     }
-    if (ver < 2 && !confirm(`Converted v${ver} to v2: fill=${fill}, drop=${drop}, clamp=${clampCount}, replace=${replace}`)) return
+    if (ver < 2 && !(await askConfirm(`Converted v${ver} to v2: fill=${fill}, drop=${drop}, clamp=${clampCount}, replace=${replace}`))) return
     if (connected()) {
       for (let i = 0; i < 12; i++) {
         let ok = false
@@ -834,7 +840,7 @@ function PresetPanel() {
         <button onClick={() => file.current?.click()}>Import Backup</button>
       </div>
       <input ref={file} type="file" accept=".txt" hidden onChange={async (e) => { const f = e.target.files?.[0]; if (f) await imp(await f.text()); e.target.value = '' }} />
-      <div ref={logRef} className="logBox">{st.log.map((line, i) => <div key={i} className="logLine">{line}</div>)}<div ref={logEndRef} /></div>
+      <div ref={logRef} className="logBox">{st.log.map((line, i) => <div key={i} className="logLine">{line}</div>)}</div>
     </section>
   )
 }
@@ -927,6 +933,27 @@ export default function App() {
         </div>
       </section>
       <PresetPanel />
+      {st.confirmPrompt && (
+        <div className="noticeOverlay" role="alertdialog" aria-modal="true">
+          <div className="noticeCard">
+            <div className="noticeMsg">{st.confirmPrompt.msg}</div>
+            <div className="noticeActions">
+              <button onClick={() => { const p = st.confirmPrompt; st.set({ confirmPrompt: null }); p?.resolve(false) }}>Cancel</button>
+              <button className="on" onClick={() => { const p = st.confirmPrompt; st.set({ confirmPrompt: null }); p?.resolve(true) }}>Continue</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!st.confirmPrompt && st.notice && (
+        <div className="noticeOverlay" role="alert">
+          <div className="noticeCard">
+            <div className="noticeMsg">{st.notice}</div>
+            <div className="noticeActions">
+              <button className="on" onClick={() => st.set({ notice: null })}>OK</button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   )
 }
