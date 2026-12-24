@@ -247,13 +247,17 @@ function startInfoPoll() {
   pollPaused = false
   consecutivePollTimeouts = 0
   pollBackoffUntil = 0
-  const period = bleChar ? 900 : 800
+  const period = bleChar ? 900 : 250
+  let tick = 0
   infoPollTimer = setInterval(() => {
     if (!connected() || pollPaused || readingAll) return
     if (pending.size > 0 || activeDragKeys.size > 0 || liveInFlight || limInFlight) return
     if (Date.now() < pollBackoffUntil) return
+    const limOn = useStore.getState().lim.on
     /* Item 2: Avoid idle BLE GET_INFO flood; poll on BLE only when Limiter is ON (for Hit meter). */
-    if (bleChar && !useStore.getState().lim.on) return
+    if (bleChar && !limOn) return
+    /* On USB, poll every 250 ms while Limiter is ON for crisp Hit meter, else every 750 ms. */
+    if (!bleChar && !limOn && (tick++ % 3) !== 0) return
     sendCmd(CMD.GET_INFO, []).catch(() => {})
   }, period)
 }

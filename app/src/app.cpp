@@ -126,6 +126,7 @@ struct AppState {
     int32_t       last_push_rc;
     uint8_t       in_lvl, out_lvl, cpu_pct, dsp_load_pct;
     uint8_t       lim_gr_pct;
+    uint8_t       lim_gr_hold;  /* Peak GR seen since last tx_info() so brief plucks reach editor */
     uint8_t       lim_raw_frac; /* Item 8 diagnostic: raw fractional tag 0..90 from WS_P_STATE */
     uint32_t      idle_ms;
     uint32_t      viz_t_ms;
@@ -420,6 +421,7 @@ void refresh_meters_and_load(AppState *s)
         s->lim_gr_pct = gr_m;
         s->dirty = 1;
     }
+    if (gr_m > s->lim_gr_hold) s->lim_gr_hold = gr_m;
 }
 
 int push_param(AppState *s, uint32_t idx, float val)
@@ -687,6 +689,7 @@ void tx_live_pair(AppState *s, uint32_t port, uint8_t seq)
 
 void tx_info(AppState *s, uint32_t port, uint8_t seq)
 {
+    refresh_meters_and_load(s);
     int32_t ch = 0;
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &ch) == RESONA_OK) s->midi_channel = ch;
     uint8_t lon = 1u, lc = 95u, lk = 70u;
@@ -706,7 +709,8 @@ void tx_info(AppState *s, uint32_t port, uint8_t seq)
     raw[11] = (uint8_t)(s->store_writes & 0xFFu);
     raw[12] = lc;
     raw[13] = lk;
-    raw[14] = s->lim_gr_pct;
+    raw[14] = s->lim_gr_hold > s->lim_gr_pct ? s->lim_gr_hold : s->lim_gr_pct;
+    s->lim_gr_hold = s->lim_gr_pct;
     send_sysex_raw(s, port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
 }
 
@@ -926,7 +930,7 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             uint8_t lc  = raw[1] < WS_LIM_CEIL_MIN ? (uint8_t)WS_LIM_CEIL_MIN : (raw[1] > WS_LIM_CEIL_MAX ? (uint8_t)WS_LIM_CEIL_MAX : raw[1]);
             uint8_t lk  = raw[2] > WS_LIM_KNEE_MAX ? (uint8_t)WS_LIM_KNEE_MAX : raw[2];
             set_live_limiter(s, lon, lc, lk);
-            if (!lon) s->lim_gr_pct = 0u;
+            if (!lon) { s->lim_gr_pct = 0u; s->lim_gr_hold = 0u; }
             push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
             mark_store_dirty(s);
             tx_info(s, port, seq);
@@ -1695,6 +1699,7 @@ int app_init(void *state, const resona_platform *platform)
     s->last_push_rc = RESONA_OK;
     s->dsp_load_pct = 0u;
     s->lim_gr_pct = 0u;
+    s->lim_gr_hold = 0u;
     s->idle_ms = 0u;
     s->viz_t_ms = 0u;
     s->viz_accum_ms = 0u;
