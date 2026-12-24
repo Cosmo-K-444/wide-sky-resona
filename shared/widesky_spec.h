@@ -268,7 +268,7 @@ static const ws_machine_spec kWsMachines[WIDESKY_MACHINE_COUNT] = {
     /* 1: Hall */
     {
         "Hall", 500.0f, 12000.0f, 2500.0f, 1.00f, 0.65f, 0.60f, 0.80f, 0u, 0u, "",
-        3500.0f, 30.0f, 35.0f, 50.0f, 50.0f,
+        3500.0f, 10.0f, 35.0f, 50.0f, 50.0f,
         {
             {"Early level",      "Loudness of first wall reflections",       0.0f, 100.0f, 40.0f, WS_UNIT_PERCENT, 0u, 0u},
             {"Hall size",        "Spacing of reflections and wash",          0.0f, 100.0f, 60.0f, WS_UNIT_PERCENT, 0u, 0u},
@@ -328,7 +328,7 @@ static const ws_machine_spec kWsMachines[WIDESKY_MACHINE_COUNT] = {
     /* 6: Cloud */
     {
         "Cloud", 1000.0f, 50000.0f, 8000.0f, 1.10f, 0.70f, 0.25f, 1.50f, 0u, 0u, "",
-        12000.0f, 750.0f, 45.0f, 50.0f, 58.0f,
+        12000.0f, 25.0f, 45.0f, 50.0f, 58.0f,
         {
             {"Swell time",       "Rise time for wet sound after note",     100.0f, 3000.0f, 800.0f, WS_UNIT_MS_TIME, 0u, 0u},
             {"Diffusion amount", "Smearing of wash",                         0.0f,  100.0f,  90.0f, WS_UNIT_PERCENT, 0u, 0u},

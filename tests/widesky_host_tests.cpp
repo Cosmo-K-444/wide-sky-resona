@@ -201,7 +201,8 @@ int main()
         check(blob.presets[i].snap.core[WS_P_MACHINE] == (float)i, "Factory preset machine order");
     }
     check(blob.presets[WS_M_CLOUD].snap.core[WS_P_DECAY] == 12000.0f &&
-          blob.presets[WS_M_CLOUD].snap.core[WS_P_PREDELAY] == 750.0f &&
+          blob.presets[WS_M_HALL].snap.core[WS_P_PREDELAY] == 10.0f &&
+          blob.presets[WS_M_CLOUD].snap.core[WS_P_PREDELAY] == 25.0f &&
           blob.presets[WS_M_CLOUD].snap.core[WS_P_MIX] == 45.0f &&
           blob.presets[WS_M_CLOUD].snap.core[WS_P_MOD] == 58.0f,
           "Cloud Item 7 anchors exact");
