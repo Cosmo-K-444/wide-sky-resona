@@ -606,6 +606,17 @@ void send_ack(AppState *s, uint32_t port, uint8_t seq, uint8_t orig_cmd, uint8_t
     send_sysex_raw(s, port, WS_CMD_ACK, seq, raw, 4u);
 }
 
+void send_ack_f32(AppState *s, uint32_t port, uint8_t seq, uint8_t orig_cmd, uint8_t err, uint8_t d0, uint8_t d1, float val)
+{
+    uint8_t raw[8];
+    raw[0] = orig_cmd;
+    raw[1] = err;
+    raw[2] = d0;
+    raw[3] = d1;
+    ws_put_f32_le(raw + 4u, val);
+    send_sysex_raw(s, port, WS_CMD_ACK, seq, raw, 8u);
+}
+
 /* Proper member-based chunk senders */
 void tx_preset_pair(AppState *s, uint32_t port, uint8_t seq, uint32_t slot)
 {
@@ -878,15 +889,11 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
                 mark_store_dirty(s);
             }
-            /* Read back true clamped value in reply */
-            uint8_t rb[5];
-            rb[0] = (uint8_t)idx;
+            /* Read back true clamped value inside a single ACK reply (backward-compatible with 4-byte ACKs) */
             float outv = (idx < WIDESKY_CORE_PARAMS - 1u) ? s->store.live.core[idx]
                        : (idx == WS_P_STATE) ? s->store.live.core[WS_CORE_STATE]
                        : s->store.live.ctrls[cur_machine(s) * 5u + (idx - WS_P_CTRL1)];
-            ws_put_f32_le(rb + 1u, outv);
-            send_sysex_raw(s, port, WS_CMD_LIVE_PARAM, seq, rb, 5u);
-            send_ack(s, port, seq, cmd, WS_ERR_OK, (uint8_t)idx, 0u);
+            send_ack_f32(s, port, seq, cmd, WS_ERR_OK, (uint8_t)idx, 0u, outv);
             s->dirty = 1;
             break;
         }
@@ -1436,7 +1443,9 @@ void handle_input(AppState *s, const resona_event *ev)
         } else if (s->page == PAGE_INFO) {
             s->page = PAGE_CORE;
         } else {
-            s->editing = !s->editing;
+            if (!(s->page == PAGE_CORE && s->cursor == 5u && kWsMachines[cur_machine(s)].mod_fixed)) {
+                s->editing = !s->editing;
+            }
         }
         s->dirty = 1;
         return;
@@ -1517,6 +1526,7 @@ void handle_input(AppState *s, const resona_event *ev)
                 case 4:
                 case 5: {
                     uint32_t pi = s->cursor;
+                    if (pi == 5u && kWsMachines[m].mod_fixed) break; /* Fixed on Reflections; preserve stored value */
                     float v = s->store.live.core[pi];
                     float delta = accel_step(s, pi, WS_UNIT_PERCENT, ev->value, v);
                     v = ws_clampf(v + delta, 0.0f, 100.0f);

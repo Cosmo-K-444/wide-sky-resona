@@ -64,7 +64,7 @@ export default function App() {
           </div>
           <div className="brand">WideSky</div>
           <Knob dragKey="p_4" label="Tone" value={st.live.core[4]} min={0} max={100} unit="%" onChange={(v) => setCore(4, v, false)} onCommit={(v) => setCore(4, v, true)} />
-          <Knob dragKey="p_5" label="Modulation" value={st.live.core[5]} min={0} max={100} unit="%" dimmed={!!ms.modFixed} onChange={(v) => setCore(5, v, false)} onCommit={(v) => setCore(5, v, true)} />
+          <Knob dragKey="p_5" label="Modulation" value={st.live.core[5]} min={0} max={100} unit="%" dimmed={!!ms.modFixed} disabled={!!ms.modFixed} tooltip={ms.modFixed ? 'Fixed on Reflections (value kept for other types)' : undefined} onChange={(v) => setCore(5, v, false)} onCommit={(v) => setCore(5, v, true)} />
         </div>
         <div className="ctrlRow">
           {ms.ctrls.map((c, i) => {

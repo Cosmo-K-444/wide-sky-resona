@@ -37,6 +37,10 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   queue = run.catch(() => {})
   return run
 }
+let bleChunkDelayMs = 15
+export const getBleChunkDelayMs = () => bleChunkDelayMs
+export const setBleChunkDelayMs = (ms: number) => { bleChunkDelayMs = clamp(Math.round(ms), 0, 100) }
+
 async function sendRaw(fr: Uint8Array) {
   if (bleChar) {
     /* BLE-MIDI 1.0: every packet starts with header 0x80; SysEx start & end carry timestamp 0x80 */
@@ -52,7 +56,7 @@ async function sendRaw(fr: Uint8Array) {
     pkts.push(cur)
     for (let i = 0; i < pkts.length; i++) {
       await bleChar.writeValueWithoutResponse(new Uint8Array(pkts[i]))
-      if (i + 1 < pkts.length) await sleep(22)
+      if (i + 1 < pkts.length && bleChunkDelayMs > 0) await sleep(bleChunkDelayMs)
     }
   } else if (midiOut) {
     midiOut.send(fr)
@@ -152,6 +156,16 @@ function onSysex(u: Uint8Array) {
   const st = useStore.getState()
   if (f.cmd === CMD.ACK) {
     const origCmd = f.raw[0], err = f.raw[1] ?? 1, p = pending.get(f.seq)
+    if (origCmd === CMD.LIVE_PARAM && err === 0 && f.raw.length >= 8) {
+      const idx = f.raw[2], v = rf32(f.raw, 4)
+      if (!isLocked(`p_${idx}`)) {
+        const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
+        if (idx < 6) live.core[idx] = v
+        else if (idx === 11) live.core[6] = v
+        else if (idx >= 6 && idx <= 10) live.ctrls[Math.round(live.core[0]) * 5 + idx - 6] = v
+        st.set({ live })
+      }
+    }
     if (p) {
       if (origCmd !== p.cmd) { log(`ACK cmd mismatch seq=${f.seq} got=0x${origCmd?.toString(16)} exp=0x${p.cmd.toString(16)}`); return }
       consecutivePollTimeouts = 0
@@ -226,7 +240,7 @@ function onSysex(u: Uint8Array) {
 export async function readAll() {
   if (!connected()) return
   readingAll = true
-  const gap = bleChar ? 320 : 60
+  const gap = bleChar ? 40 : 10
   try {
     await sendCmd(CMD.GET_INFO, [])
     await sleep(gap)
@@ -326,6 +340,13 @@ export async function disconnectBle() {
   try { bleDevice?.gatt?.disconnect() } catch {}
   bleDevice = null; bleChar = null; bleDisconnectHandler = null; bleValueHandler = null
 }
+export async function disconnect() {
+  await disconnectBle()
+  clearUsb()
+  verified = false
+  useStore.getState().set({ status: 'Disconnected', isConn: false, inLvl: 0, outLvl: 0 })
+  log('Disconnected')
+}
 export async function connectBle() {
   const nav: any = navigator
   if (!nav.bluetooth) { log('Bluetooth unavailable'); return }
@@ -333,7 +354,7 @@ export async function connectBle() {
     await disconnectBle(); clearUsb(); verified = false
     const dev = await nav.bluetooth.requestDevice({ filters: [{ services: ['03b80e5a-ede8-4b33-a751-6ce34ec4c700'] }] })
     bleDevice = dev
-    bleDisconnectHandler = () => { bleChar = null; verified = false; bleBuf = []; stopInfoPoll(); clearPending(); useStore.getState().set({ status: 'Disconnected', isConn: false }); log('BLE disconnected.') }
+    bleDisconnectHandler = () => { bleChar = null; verified = false; bleBuf = []; stopInfoPoll(); clearPending(); useStore.getState().set({ status: 'Disconnected', isConn: false, inLvl: 0, outLvl: 0 }); log('BLE disconnected.') }
     dev.addEventListener('gattserverdisconnected', bleDisconnectHandler)
     const srv = await dev.gatt.connect()
     const svc = await srv.getPrimaryService('03b80e5a-ede8-4b33-a751-6ce34ec4c700')

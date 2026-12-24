@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CMD, DEFAULT_LIM, Limiter, MACHINES, clamp, defaultCtrls, factory, fmt, validName } from '../protocol'
 import { askConfirm, log, showNotice, useStore } from '../store'
-import { connectBle, connectUsb, connected, readAll, selectDevice, sendCmd, sendLimiter, writePreset } from '../transport'
+import { connectBle, connectUsb, connected, disconnect, readAll, selectDevice, sendCmd, sendLimiter, writePreset } from '../transport'
 import { Knob } from './Knob'
 
 export function PresetPanel() {
@@ -187,9 +187,10 @@ export function PresetPanel() {
         {st.devices.length ? st.devices.map((d) => <option key={d.id} value={d.id}>{d.label}</option>) : <option value="">Resona Box</option>}
       </select>
       <div className="presetActions">
-        <button onClick={connectUsb}>Connect USB</button>
-        <button onClick={connectBle}>Connect Bluetooth</button>
+        <button disabled={st.isConn} onClick={connectUsb}>Connect USB</button>
+        <button disabled={st.isConn} onClick={connectBle}>Connect Bluetooth</button>
       </div>
+      <button className="danger" disabled={!st.isConn} onClick={disconnect}>Disconnect</button>
       <div className={`statusPad${st.isConn ? ' connected' : ''}`} role="status" aria-live="polite">{st.status}</div>
 
       <select value={st.selected} onChange={(e) => chooseAndLoad(Number(e.target.value))}>

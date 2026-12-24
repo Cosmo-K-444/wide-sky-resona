@@ -5,9 +5,9 @@ import { activeDragKeys, isBle, settleUntil } from '../transport'
 /* Authoritative local-drag Knob — ZERO stutter from in-flight readbacks! */
 let activeKnobListener: ((text: string) => void) | null = null
 export const setActiveKnobListener = (fn: ((text: string) => void) | null) => { activeKnobListener = fn }
-export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, dimmed = false, tooltip, choices, onChange, onCommit }: {
+export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, dimmed = false, disabled = false, tooltip, choices, onChange, onCommit }: {
   dragKey: string; label: string; value: number; min: number; max: number; unit: string
-  step?: number; small?: boolean; dimmed?: boolean; tooltip?: string; choices?: { v: number; t: string }[]
+  step?: number; small?: boolean; dimmed?: boolean; disabled?: boolean; tooltip?: string; choices?: { v: number; t: string }[]
   onChange: (v: number) => void; onCommit?: (v: number) => void
 }) {
   const start = useRef<{ y: number; n: number; step: number } | null>(null)
@@ -27,18 +27,20 @@ export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = 
   }
 
   return (
-    <div className={`knobWrap${small ? ' small' : ''}${dimmed ? ' dim' : ''}`} title={tooltip}>
+    <div className={`knobWrap${small ? ' small' : ''}${dimmed ? ' dim' : ''}${disabled ? ' disabled' : ''}`} title={tooltip}>
       <div
         className="knob"
         role="slider"
-        tabIndex={0}
+        tabIndex={disabled ? -1 : 0}
         aria-label={label}
+        aria-disabled={disabled ? 'true' : undefined}
         aria-valuemin={choices ? 0 : min}
         aria-valuemax={choices ? choices.length - 1 : max}
         aria-valuenow={choices ? idx : displayVal}
         aria-valuetext={choices ? choices[idx].t : `${fmt(displayVal)}${unit}`}
         style={{ transform: `rotate(${-135 + norm * 270}deg)` }}
         onKeyDown={(e) => {
+          if (disabled) return
           let nv: number | null = null
           if (choices && choices.length > 0) {
             if (e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'PageUp') nv = choices[clamp(idx + 1, 0, choices.length - 1)].v
@@ -65,6 +67,7 @@ export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = 
           }
         }}
         onPointerDown={(e) => {
+          if (disabled) return
           activeDragKeys.add(dragKey)
           start.current = { y: e.clientY, n: norm, step }
           latestRef.current = displayVal
@@ -73,7 +76,7 @@ export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = 
           ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
-          if (!start.current) return
+          if (disabled || !start.current) return
           const nv = calcFromNorm(start.current.n + (start.current.y - e.clientY) / 150, start.current.step)
           latestRef.current = nv
           setDragVal(nv)
@@ -100,6 +103,7 @@ export function Knob({ dragKey, label, value, min, max, unit, step = 1, small = 
           if (onCommit) onCommit(finalV)
         }}
         onWheel={(e) => {
+          if (disabled) return
           e.preventDefault()
           if (choices && choices.length > 0) {
             /* Items 11 & 12: 1 deliberate wheel notch = exact 1 step, no skipping, no wrap-around. */

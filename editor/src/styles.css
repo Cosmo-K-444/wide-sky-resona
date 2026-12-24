@@ -89,6 +89,7 @@ main {
 }
 .knobWrap.small .knob span { top: 5px; width: 4px; height: 14px; margin-left: -2px; }
 .knobWrap.dim { opacity: 0.45; }
+.knobWrap.disabled .knob { cursor: not-allowed; }
 .knobLabel {
   margin-top: 8px;
   font-weight: 800;
@@ -165,6 +166,12 @@ button.danger {
 button.danger:hover {
   background: linear-gradient(180deg, #5a4648 0%, #453336 100%);
   box-shadow: 0 0 0 1px #ef4444, inset 0 -3px 0 #f87171;
+}
+button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+  transform: none;
 }
 .statusPad {
   border-radius: 5px;
