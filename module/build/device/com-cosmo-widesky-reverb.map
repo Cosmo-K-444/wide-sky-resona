@@ -139,7 +139,7 @@ IMAGE            0x00000000         0x00400000         xr
 Linker script and memory map
 
 
-.image          0x00000000     0x5ee4
+.image          0x00000000     0x6050
  *(.resona_header)
  .resona_header
                 0x00000000       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\sdk-image_header.c.o
@@ -196,83 +196,84 @@ Linker script and memory map
  .text._ZN12_GLOBAL__N_1L8mod_initEPvPK11resona_host
                 0x000012ee      0x43a E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .text._ZN12_GLOBAL__N_1L11mod_processEPvPKPKfPKPfm
-                0x00001728     0x2ec0 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00001728     0x301a E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .text.resona_module_get
-                0x000045e8        0xa E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
-                0x000045e8                resona_module_get
- .text.memset   0x000045f2       0x12 E:\Antigravity\wide-sky-resona-v3\module\build\device\sdk-runtime.c.o
-                0x000045f2                memset
+                0x00004742        0xa E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00004742                resona_module_get
+ .text.memset   0x0000474c       0x12 E:\Antigravity\wide-sky-resona-v3\module\build\device\sdk-runtime.c.o
+                0x0000474c                memset
  *(.rodata .rodata.* .srodata .srodata.*)
+ *fill*         0x0000475e        0x2 
  .rodata._ZN7wideskyL17dsp_update_coeffsERNS_8DspStateE
-                0x00004604       0x2c E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00004760       0x2c E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L11mod_processEPvPKPKfPKPfm
-                0x00004630       0x2c E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
- .rodata.CSWTCH.134
-                0x0000465c       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x0000478c       0x2c E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+ .rodata.CSWTCH.135
+                0x000047b8       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata.str1.4
-                0x0000468c      0x858 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000047e8      0x858 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
                                 0x85c (size before relaxing)
  .rodata._ZN12_GLOBAL__N_1L7kModuleE
-                0x00004ee4       0x58 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005040       0x58 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L9kParamExtE
-                0x00004f3c       0xc0 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005098       0xc0 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L15kMachineChoicesE
-                0x00004ffc       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005158       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L7kParamsE
-                0x0000502c       0xf0 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005188       0xf0 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L11kMemProfileE
-                0x0000511c       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005278       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN12_GLOBAL__N_1L12kMemRequestsE
-                0x0000512c       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005288       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL18kCalibratedWetTrimE
-                0x0000516c       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000052c8       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kReflGainE
-                0x0000519c       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000052f8       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kReflFracE
-                0x000051dc       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005338       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kHallErGainE
-                0x0000521c       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005378       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kHallErFracE
-                0x0000524c       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000053a8       0x30 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kRoomErGainE
-                0x0000527c       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000053d8       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kRoomErFracE
-                0x0000529c       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000053f8       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL8kDiffLenE
-                0x000052bc       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005418       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL10kNonlinLenE
-                0x000052cc       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005428       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kShimmerLenE
-                0x000052dc       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005438       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL11kChoraleLenE
-                0x000052f4       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005450       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kBloomLenE
-                0x0000530c       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005468       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kSwellLenE
-                0x00005324       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005480       0x18 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL12kSpringApLenE
-                0x0000533c       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005498       0x40 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL10kPlateInApE
-                0x0000537c       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000054d8       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL8kPlateApE
-                0x0000538c        0x8 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000054e8        0x8 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kPlateDelE
-                0x00005394       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x000054f0       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL7kRoomApE
-                0x000053a4       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005500       0x10 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kRoomCombE
-                0x000053b4       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005510       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL8kHallLenE
-                0x000053d4       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005530       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZN7wideskyL9kCloudLenE
-                0x000053f4       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005550       0x20 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZL11kWsMachines
-                0x00005414      0x870 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00005570      0x870 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
  .rodata._ZL19kWsShimmerSemitones
-                0x00005c84        0x9 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
- *fill*         0x00005c8d        0x3 
- .rodata.cst4   0x00005c90      0x254 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
-                0x00005ee4                        . = ALIGN (0x4)
+                0x00005de0        0x9 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+ *fill*         0x00005de9        0x3 
+ .rodata.cst4   0x00005dec      0x264 E:\Antigravity\wide-sky-resona-v3\module\build\device\src0.o
+                0x00006050                        . = ALIGN (0x4)
 
 /DISCARD/
  *(.eh_frame*)

@@ -16,7 +16,7 @@
  *   [10+N]   0xF7  SysEx end
  *
  * All incoming frames <= 256 bytes (RBX1 RESONA_APP_MIDI_EVENT_MAX_BYTES).
- * Max chunk raw payload = 160 bytes -> 183 encoded bytes + 11 framing = 194 bytes.
+ * Max chunk raw payload = 164 bytes -> 188 encoded bytes + 11 framing = 199 bytes.
  * Timeout: 2000 ms per message, NO automatic retry.
  */
 #ifndef WIDESKY_SYSEX_H
@@ -43,7 +43,7 @@ enum {
     /* Core 9 commands (DESIGN.md §11.26) */
     WS_CMD_READ_ALL    = 0x01, /* Req: empty; App replies with 12x2 preset chunks */
     WS_CMD_READ_ONE    = 0x02, /* Req: [slot]; App replies with 2 chunks of slot */
-    WS_CMD_WRITE_ONE   = 0x03, /* Req: chunk 0 or 1 of preset (raw len 167/128) */
+    WS_CMD_WRITE_ONE   = 0x03, /* Req: chunk 0 or 1 of preset (raw len 164/132) */
     WS_CMD_WRITE_ALL   = 0x04, /* Req: same as WRITE_ONE, batch flag/index 0..11 */
     WS_CMD_RENAME      = 0x05, /* Req: [slot, name_len, name[0..15]] */
     WS_CMD_DELETE      = 0x06, /* Req: [slot] */

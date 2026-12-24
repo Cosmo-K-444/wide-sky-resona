@@ -865,9 +865,9 @@ static inline float proc_hall(DspState &s, float x_in)
         base[i * kHallStride + s.line_idx[i]] = flush_denorm(ws_clampf(v[i] + diff * 0.22f, -6.0f, 6.0f));
         if (++s.line_idx[i] >= kHallStride) s.line_idx[i] = 0u;
     }
-    /* Smooth ~100 ms build */
-    s.swell_gain += (1.0f - s.swell_gain) * 0.0007f;
-    return er_out * (s.ctrl[0] * 0.01f) * 0.25f + out_sum * (0.35f + 0.65f * s.swell_gain) * 1.15f;
+    /* Fast, click-free onset ramp with immediate Hall response */
+    s.swell_gain += (1.0f - s.swell_gain) * 0.0035f;
+    return er_out * (s.ctrl[0] * 0.01f) * 0.25f + out_sum * (0.72f + 0.28f * s.swell_gain) * 1.15f;
 }
 
 static inline float proc_plate(DspState &s, float x_in)
@@ -927,7 +927,15 @@ static inline float proc_plate(DspState &s, float x_in)
     d3[s.line_idx[3]] = flush_denorm(ws_clampf(od3, -3.0f, 3.0f));
     for (int i = 0; i < 4; ++i) if (++s.line_idx[i] >= 2600u) s.line_idx[i] = 0u;
 
-    return (o0 + o1 * 0.6f - o2 - o3 * 0.6f) * 0.45f;
+    /* Light 2-tap early-reflection cue (7.5 ms, 12.5 ms) for immediate Plate pluck onset; tail intact */
+    float *er = s.aux + kOffEr;
+    er[s.er_write] = x_in;
+    float p_er1 = ws_read_frac(er, kErBufLen, (float)s.er_write - 0.0075f * s.sample_rate);
+    float p_er2 = ws_read_frac(er, kErBufLen, (float)s.er_write - 0.0125f * s.sample_rate);
+    if (++s.er_write >= kErBufLen) s.er_write = 0u;
+    float plate_er = (p_er1 * 0.65f + p_er2 * 0.45f) * 0.055f;
+
+    return (o0 + o1 * 0.6f - o2 - o3 * 0.6f) * 0.45f + plate_er;
 }
 
 static inline float proc_spring(DspState &s, float x_in)
@@ -1065,13 +1073,16 @@ static inline float proc_cloud(DspState &s, float x_in)
     if (s.env > 0.20f) s.swell_gain += (1.0f - s.swell_gain) * atk_c;
     else s.swell_gain *= 0.99990f;
 
-    float er_out = 0.0f;
-    if (s.ctrl[3] > 0.5f) {
-        float *er = s.aux + kOffEr;
-        er[s.er_write] = x_in;
-        er_out = ws_read_frac(er, kErBufLen, (float)s.er_write - 1400.0f) * (s.ctrl[3] * 0.01f) * 0.2f;
-        if (++s.er_write >= kErBufLen) s.er_write = 0u;
-    }
+    /* Light 2-tap early-reflection cue (8.0 ms, 13.5 ms) blended gently into wet output; full tail intact */
+    float *er = s.aux + kOffEr;
+    er[s.er_write] = x_in;
+    float er_early = (ws_read_frac(er, kErBufLen, (float)s.er_write - 0.0080f * s.sample_rate) * 0.65f +
+                      ws_read_frac(er, kErBufLen, (float)s.er_write - 0.0135f * s.sample_rate) * 0.45f) *
+                     (0.55f + 0.45f * (s.ctrl[3] * 0.01f)) * 0.025f;
+    float er_out = (s.ctrl[3] > 0.5f)
+        ? ws_read_frac(er, kErBufLen, (float)s.er_write - 1400.0f) * (s.ctrl[3] * 0.01f) * 0.2f
+        : 0.0f;
+    if (++s.er_write >= kErBufLen) s.er_write = 0u;
 
     float diff = run_diffusers(s, (x_in + er_out) * (0.03f + 0.97f * s.swell_gain), s.ctrl[1] * 0.01f);
     /* Blocker 6 Q4: Cloud mod trim 50% = unity (1.5 ms), 100% = 2x (3.0 ms = 144 smp) */
@@ -1095,7 +1106,7 @@ static inline float proc_cloud(DspState &s, float x_in)
         base[i * kCloudStride + s.line_idx[i]] = flush_denorm(ws_clampf(v[i] + diff * 0.22f, -6.0f, 6.0f));
         if (++s.line_idx[i] >= kCloudStride) s.line_idx[i] = 0u;
     }
-    return out_sum * density * (1.0f + 0.0f);
+    return out_sum * density + er_early;
 }
 
 static inline float proc_chorale(DspState &s, float x_in)
