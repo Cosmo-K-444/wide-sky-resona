@@ -1,0 +1,386 @@
+/*
+ * WideSky — Box App State-Machine & SysEx Host Tests
+ * Compiles app/src/app.cpp directly against a deterministic mock resona_platform.
+ */
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "../app/src/app.cpp"
+
+namespace test_harness {
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+static void check(bool cond, const char *name)
+{
+    if (cond) {
+        g_pass++;
+    } else {
+        g_fail++;
+        std::printf("FAIL: %s\n", name);
+    }
+}
+
+struct SentMidi {
+    uint32_t port;
+    std::vector<uint8_t> data;
+};
+
+static uint8_t g_store[4096];
+static int g_store_write_rc = RESONA_OK;
+static int32_t g_midi_ch = 1;
+static int32_t g_global_bypass = 0;
+static float g_mod_params[WIDESKY_MODULE_PARAMS];
+static std::vector<SentMidi> g_sent;
+static std::vector<std::string> g_logs;
+static uint16_t g_fb[320 * 172];
+static uint32_t g_now_ms = 0u;
+
+static void ui_clear(void *, uint16_t) {}
+static void ui_rect(void *, int32_t, int32_t, int32_t, int32_t, uint16_t) {}
+static void ui_text(void *, int32_t, int32_t, uint32_t, uint16_t, const char *) {}
+static resona_ui g_ui = {320, 172, nullptr, ui_clear, ui_rect, ui_text, 0};
+
+static void m_device_info(resona_device_info *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    out->sample_rate = 48000u;
+    out->block_frames = 64u;
+    out->screen_width = 320u;
+    out->screen_height = 172u;
+    out->encoders = 2u;
+}
+static uint32_t m_millis(void) { return g_now_ms; }
+static void m_log(const char *line) { if (line) g_logs.emplace_back(line); }
+static int m_timer_start(uint32_t, uint32_t, uint32_t) { return RESONA_OK; }
+static void m_timer_stop(uint32_t) {}
+static int m_format(char *out, uint32_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = std::vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    return n;
+}
+static resona_ui *m_screen_begin(uint16_t **pixels, uint32_t *stride_px)
+{
+    if (pixels) *pixels = g_fb;
+    if (stride_px) *stride_px = 320u;
+    return &g_ui;
+}
+static void m_screen_present(int32_t, int32_t, int32_t, int32_t) {}
+static int m_setting_get(uint32_t id, int32_t *value)
+{
+    if (!value) return RESONA_ERR_ARG;
+    if (id == RESONA_SETTING_MIDI_CHANNEL) { *value = g_midi_ch; return RESONA_OK; }
+    if (id == RESONA_SETTING_BYPASS) { *value = g_global_bypass; return RESONA_OK; }
+    return RESONA_ERR_UNSUPPORTED;
+}
+static int m_setting_set(uint32_t id, int32_t value)
+{
+    if (id == RESONA_SETTING_MIDI_CHANNEL) { g_midi_ch = value; return RESONA_OK; }
+    if (id == RESONA_SETTING_BYPASS) { g_global_bypass = value; return RESONA_OK; }
+    return RESONA_ERR_UNSUPPORTED;
+}
+static void m_meters(uint8_t *in_lvl, uint8_t *out_lvl, uint8_t *cpu)
+{
+    if (in_lvl) *in_lvl = 0u;
+    if (out_lvl) *out_lvl = 0u;
+    if (cpu) *cpu = 12u;
+}
+static int m_midi_send(uint32_t port, const uint8_t *data, uint32_t len)
+{
+    g_sent.push_back({port, std::vector<uint8_t>(data, data + len)});
+    return RESONA_OK;
+}
+static uint32_t m_app_store_size(void) { return sizeof(g_store); }
+static int m_app_store_read(uint32_t offset, void *dst, uint32_t len)
+{
+    if (offset + len > sizeof(g_store)) return RESONA_ERR_ARG;
+    std::memcpy(dst, g_store + offset, len);
+    return RESONA_OK;
+}
+static int m_app_store_write(uint32_t offset, const void *src, uint32_t len)
+{
+    if (g_store_write_rc != RESONA_OK) return g_store_write_rc;
+    if (offset + len > sizeof(g_store)) return RESONA_ERR_ARG;
+    std::memcpy(g_store + offset, src, len);
+    return RESONA_OK;
+}
+static int m_preset_info(uint32_t, resona_preset_info *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    return RESONA_OK;
+}
+static int m_program_info(resona_program_info *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    out->enabled = 1u;
+    out->effect_count = 1u;
+    return RESONA_OK;
+}
+static int m_program_submit(uint32_t, uint32_t, const char *, uint32_t) { return RESONA_OK; }
+static int m_program_job(resona_program_job *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    return RESONA_OK;
+}
+static void m_program_resources(resona_program_resources *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    out->block_frames = 64u;
+    out->period_ticks = 5333u;
+    out->budget_ticks = 4266u;
+    out->reserved_ticks = 1000u;
+}
+static int m_program_chain(resona_chain_view *out)
+{
+    std::memset(out, 0, sizeof(*out));
+    out->count = 1u;
+    out->effects[0].source = RESONA_CHAIN_RPK;
+    out->effects[0].enabled = 1u;
+    out->effects[0].parameter_count = WIDESKY_MODULE_PARAMS;
+    std::strcpy(out->effects[0].name, "WideSky Reverb");
+    return RESONA_OK;
+}
+static int m_program_effect_param_get(uint32_t, uint32_t index, float *out)
+{
+    if (index >= WIDESKY_MODULE_PARAMS || !out) return RESONA_ERR_ARG;
+    *out = g_mod_params[index];
+    return RESONA_OK;
+}
+static int m_program_effect_param_set(uint32_t, uint32_t index, float value)
+{
+    if (index >= WIDESKY_MODULE_PARAMS) return RESONA_ERR_ARG;
+    g_mod_params[index] = value;
+    return RESONA_OK;
+}
+
+static resona_platform make_platform()
+{
+    resona_platform plat{};
+    plat.version = RESONA_PLATFORM_VERSION;
+    plat.size = sizeof(resona_platform);
+    plat.device_info = m_device_info;
+    plat.millis = m_millis;
+    plat.log = m_log;
+    plat.timer_start = m_timer_start;
+    plat.timer_stop = m_timer_stop;
+    plat.format = m_format;
+    plat.screen_begin = m_screen_begin;
+    plat.screen_present = m_screen_present;
+    plat.setting_get = m_setting_get;
+    plat.setting_set = m_setting_set;
+    plat.meters = m_meters;
+    plat.midi_send = m_midi_send;
+    plat.app_store_size = m_app_store_size;
+    plat.app_store_read = m_app_store_read;
+    plat.app_store_write = m_app_store_write;
+    plat.preset_info = m_preset_info;
+    plat.program_info = m_program_info;
+    plat.program_submit = m_program_submit;
+    plat.program_job = m_program_job;
+    plat.program_resources = m_program_resources;
+    plat.program_chain = m_program_chain;
+    plat.program_effect_param_get = m_program_effect_param_get;
+    plat.program_effect_param_set = m_program_effect_param_set;
+    return plat;
+}
+
+static void send_sysex_to_app(const resona_app *app, void *state, uint32_t port,
+                              uint8_t cmd, uint8_t seq, const uint8_t *raw, uint32_t raw_len)
+{
+    uint8_t frame[WS_SYSEX_MAX_FRAME];
+    uint32_t n = ws_sysex_build(cmd, seq, raw, raw_len, frame, sizeof(frame));
+    check(n > 0u && n <= WS_SYSEX_MAX_FRAME, "sysex test frame built <= 256 B");
+    resona_app_event ev{};
+    ev.kind = RESONA_APP_EV_MIDI;
+    ev.time_ms = g_now_ms;
+    ev.u.midi.port = port;
+    ev.u.midi.data = frame;
+    ev.u.midi.len = n;
+    app->event(state, &ev);
+}
+
+static void send_input(const resona_app *app, void *state, uint32_t kind, uint32_t input, int32_t val)
+{
+    resona_app_event ev{};
+    ev.kind = RESONA_APP_EV_INPUT;
+    ev.time_ms = g_now_ms;
+    ev.u.input.kind = kind;
+    ev.u.input.input = input;
+    ev.u.input.value = val;
+    app->event(state, &ev);
+}
+
+static bool parse_sent(const SentMidi &m, uint8_t &cmd, uint8_t &seq, uint8_t *raw, uint32_t &raw_len)
+{
+    return ws_sysex_parse(m.data.data(), (uint32_t)m.data.size(), &cmd, &seq, raw, WS_SYSEX_MAX_RAW, &raw_len) == WS_ERR_OK;
+}
+
+static int query_active_preset(const resona_app *app, void *state, uint8_t seq)
+{
+    g_sent.clear();
+    send_sysex_to_app(app, state, RESONA_MIDI_USB, WS_CMD_GET_INFO, seq, nullptr, 0u);
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (parse_sent(m, cmd, s, raw, rlen) && cmd == WS_CMD_INFO_DATA && rlen >= 3u) {
+            return raw[2] == 127u ? -1 : (int)raw[2];
+        }
+    }
+    return -999;
+}
+
+static void reset_env(std::vector<uint8_t> &state_buf, resona_platform &plat, const resona_app *app)
+{
+    std::memset(g_store, 0xFF, sizeof(g_store));
+    g_store_write_rc = RESONA_OK;
+    g_midi_ch = 1;
+    g_global_bypass = 0;
+    std::memset(g_mod_params, 0, sizeof(g_mod_params));
+    g_sent.clear();
+    g_logs.clear();
+    g_now_ms = 0u;
+    state_buf.assign(app->state_size, 0u);
+    plat = make_platform();
+    check(app->init(state_buf.data(), &plat) == 0, "app->init succeeded");
+}
+
+static void run_tests()
+{
+    const resona_app *app = resona_app_get();
+    check(app != nullptr, "resona_app_get non-null");
+    std::vector<uint8_t> state_buf;
+    resona_platform plat{};
+
+    /* 1. READ_ALL streaming over BLE + WS_ERR_BUSY on overlapping READ_ALL */
+    reset_env(state_buf, plat, app);
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_BLE, WS_CMD_READ_ALL, 10u, nullptr, 0u);
+    check(g_sent.empty(), "BLE READ_ALL does not burst synchronously inside event()");
+
+    /* Overlapping READ_ALL must return WS_ERR_BUSY (queued on BLE) */
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_BLE, WS_CMD_READ_ALL, 11u, nullptr, 0u);
+
+    for (int f = 0; f < 64; ++f) {
+        g_now_ms += 33u;
+        app->frame(state_buf.data(), 33u);
+    }
+
+    int preset_c0 = 0, preset_c1 = 0, busy_acks = 0, ok_acks = 0;
+    bool queue_overflow = false;
+    for (const auto &l : g_logs) {
+        if (l.find("BLE TX queue full") != std::string::npos) queue_overflow = true;
+    }
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (!parse_sent(m, cmd, s, raw, rlen)) continue;
+        if (cmd == WS_CMD_PRESET_DATA && s == 10u) {
+            if (rlen == WS_PRESET_CHUNK0_RAW && raw[2] == 0u) preset_c0++;
+            if (rlen == WS_PRESET_CHUNK1_RAW && raw[2] == 1u) preset_c1++;
+        } else if (cmd == WS_CMD_ACK && rlen >= 4u && raw[0] == WS_CMD_READ_ALL) {
+            if (s == 11u && raw[1] == WS_ERR_BUSY) busy_acks++;
+            if (s == 10u && raw[1] == WS_ERR_OK && raw[2] == WIDESKY_PRESET_COUNT) ok_acks++;
+        }
+    }
+    check(!queue_overflow, "BLE READ_ALL never overflows 12-slot ble_tx queue");
+    check(preset_c0 == 12 && preset_c1 == 12, "BLE READ_ALL streams all 12 preset chunk pairs");
+    check(busy_acks == 1, "Second concurrent READ_ALL returns WS_ERR_BUSY");
+    check(ok_acks == 1, "BLE READ_ALL finishes with final ACK(OK, 12)");
+
+    /* 2. WRITE_LIVE returns WS_ERR_STORAGE when app_store_write fails */
+    reset_env(state_buf, plat, app);
+    g_sent.clear();
+    ws_preset_record fac0{};
+    ws_build_factory_preset(0u, &fac0);
+    uint8_t lc0[WS_LIVE_CHUNK0_RAW]{};
+    lc0[0] = 0u; lc0[1] = 2u; lc0[2] = 0u; lc0[3] = 0u; lc0[4] = 95u; lc0[5] = 70u;
+    uint32_t off = 6u;
+    for (uint32_t i = 0; i < WIDESKY_CORE_PARAMS; ++i) { ws_put_f32_le(lc0 + off, fac0.snap.core[i]); off += 4u; }
+    for (uint32_t i = 0; i < WS_PRESET_CHUNK0_CTRLS; ++i) { ws_put_f32_le(lc0 + off, fac0.snap.ctrls[i]); off += 4u; }
+    uint8_t lc1[WS_LIVE_CHUNK1_RAW]{};
+    lc1[0] = 1u; lc1[1] = 2u; off = 2u;
+    for (uint32_t i = 0; i < WS_PRESET_CHUNK1_CTRLS; ++i) { ws_put_f32_le(lc1 + off, fac0.snap.ctrls[WS_PRESET_CHUNK0_CTRLS + i]); off += 4u; }
+
+    g_store_write_rc = RESONA_ERR_STORAGE;
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_WRITE_LIVE, 20u, lc0, sizeof(lc0));
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_WRITE_LIVE, 21u, lc1, sizeof(lc1));
+    bool got_c0_ok = false, got_c1_storage = false;
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (parse_sent(m, cmd, s, raw, rlen) && cmd == WS_CMD_ACK && rlen >= 4u && raw[0] == WS_CMD_WRITE_LIVE) {
+            if (s == 20u && raw[1] == WS_ERR_OK) got_c0_ok = true;
+            if (s == 21u && raw[1] == WS_ERR_STORAGE) got_c1_storage = true;
+        }
+    }
+    check(got_c0_ok, "WRITE_LIVE chunk 0 ACKs OK");
+    check(got_c1_storage, "WRITE_LIVE chunk 1 returns WS_ERR_STORAGE on flash failure");
+
+    /* 3. LIVE_PARAM single-ACK clamped float reply (Part A-2) */
+    g_store_write_rc = RESONA_OK;
+    g_sent.clear();
+    uint8_t lp[5];
+    lp[0] = (uint8_t)WS_P_MIX;
+    ws_put_f32_le(lp + 1u, 150.0f);
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_LIVE_PARAM, 30u, lp, sizeof(lp));
+    check(g_sent.size() == 1u, "LIVE_PARAM replies with exactly 1 combined ACK frame");
+    if (g_sent.size() == 1u) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        check(parse_sent(g_sent[0], cmd, s, raw, rlen), "LIVE_PARAM ACK parses cleanly");
+        check(cmd == WS_CMD_ACK && s == 30u && rlen == 8u && raw[0] == WS_CMD_LIVE_PARAM && raw[1] == WS_ERR_OK && raw[2] == WS_P_MIX,
+              "LIVE_PARAM ACK header fields match");
+        check(ws_get_f32_le(raw + 4u) == 100.0f, "LIVE_PARAM ACK carries clamped float 100.0");
+    }
+
+    /* 4. DELETE and REORDER active_preset tracking */
+    reset_env(state_buf, plat, app);
+    uint8_t slot3[1] = {3u};
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_LOAD_PRESET, 40u, slot3, 1u);
+    check(query_active_preset(app, state_buf.data(), 41u) == 3, "LOAD_PRESET sets active_preset = 3");
+
+    uint8_t r1[2] = {3u, 6u};
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_REORDER, 42u, r1, 2u);
+    check(query_active_preset(app, state_buf.data(), 43u) == 6, "REORDER(3->6) moves active_preset to 6");
+
+    uint8_t r2[2] = {2u, 8u};
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_REORDER, 44u, r2, 2u);
+    check(query_active_preset(app, state_buf.data(), 45u) == 5, "REORDER(2->8) shifts active_preset 6->5");
+
+    uint8_t r3[2] = {9u, 2u};
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_REORDER, 46u, r3, 2u);
+    check(query_active_preset(app, state_buf.data(), 47u) == 6, "REORDER(9->2) shifts active_preset 5->6");
+
+    uint8_t del6[1] = {6u};
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_DELETE, 48u, del6, 1u);
+    check(query_active_preset(app, state_buf.data(), 49u) == -1, "DELETE(active) resets active_preset to -1");
+
+    /* 5. Reflections mod_fixed pedal scroll lock preserves stored Modulation value */
+    reset_env(state_buf, plat, app);
+    uint8_t set_refl[5];
+    set_refl[0] = (uint8_t)WS_P_MACHINE;
+    ws_put_f32_le(set_refl + 1u, (float)WS_M_REFLECTIONS);
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_LIVE_PARAM, 50u, set_refl, sizeof(set_refl));
+    float mod_before = g_mod_params[WS_P_MOD];
+    /* Move cursor from 0 -> 5 (Modulation) on PAGE_CORE, then turn CUSTOMIZE */
+    send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_SELECTOR, 5);
+    send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_CUSTOMIZE, 3);
+    check(g_mod_params[WS_P_MOD] == mod_before, "Pedal CUSTOMIZE turn ignores Modulation on Reflections");
+}
+
+} /* namespace test_harness */
+
+int main()
+{
+    std::printf("=== WideSky Box App State-Machine Tests ===\n");
+    test_harness::run_tests();
+    std::printf("=== SUMMARY: %d passed, %d failed ===\n", test_harness::g_pass, test_harness::g_fail);
+    return test_harness::g_fail == 0 ? 0 : 1;
+}
