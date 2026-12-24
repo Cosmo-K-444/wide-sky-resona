@@ -976,6 +976,9 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             }
             s->store.presets[raw[0]].used = 0u;
             for (uint32_t i = 0; i < WIDESKY_NAME_MAX; ++i) s->store.presets[raw[0]].name[i] = '\0';
+            if (s->store.header.active_preset == (int32_t)raw[0]) {
+                s->store.header.active_preset = -1;
+            }
             int rc = store_save(s);
             send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
             s->dirty = 1;
@@ -1006,6 +1009,15 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
                 for (uint32_t i = raw[0]; i > raw[1]; --i) s->store.presets[i] = s->store.presets[i - 1u];
             }
             s->store.presets[raw[1]] = tmp;
+            int32_t act = s->store.header.active_preset;
+            int32_t src = (int32_t)raw[0], dst = (int32_t)raw[1];
+            if (act == src) {
+                s->store.header.active_preset = dst;
+            } else if (src < dst && act > src && act <= dst) {
+                s->store.header.active_preset = act - 1;
+            } else if (src > dst && act >= dst && act < src) {
+                s->store.header.active_preset = act + 1;
+            }
             int rc = store_save(s);
             send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
             s->dirty = 1;

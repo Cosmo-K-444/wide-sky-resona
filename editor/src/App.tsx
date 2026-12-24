@@ -105,7 +105,7 @@ function parse(u: Uint8Array) {
 
 let seq = 0
 let queue: Promise<any> = Promise.resolve()
-const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }>()
+const pending = new Map<number, { cmd: number; resolve: (v: any) => void; reject: (e: any) => void; timer: any }>()
 function clearPending(reason = 'Disconnected') {
   for (const p of pending.values()) {
     clearTimeout(p.timer)
@@ -184,7 +184,7 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
         }
         reject(new Error('Timeout'))
       }, 2000)
-      pending.set(s, { resolve, reject, timer })
+      pending.set(s, { cmd, resolve, reject, timer })
     })
     ack.catch(() => {})
     try {
@@ -253,9 +253,12 @@ function onSysex(u: Uint8Array) {
   const f = parse(u); if (!f) return
   const st = useStore.getState()
   if (f.cmd === CMD.ACK) {
-    consecutivePollTimeouts = 0
-    const err = f.raw[1] ?? 1, p = pending.get(f.seq)
-    if (p) { clearTimeout(p.timer); pending.delete(f.seq); p.resolve({ err, d0: f.raw[2], d1: f.raw[3] }) }
+    const origCmd = f.raw[0], err = f.raw[1] ?? 1, p = pending.get(f.seq)
+    if (p) {
+      if (origCmd !== p.cmd) { log(`ACK cmd mismatch seq=${f.seq} got=0x${origCmd?.toString(16)} exp=0x${p.cmd.toString(16)}`); return }
+      consecutivePollTimeouts = 0
+      clearTimeout(p.timer); pending.delete(f.seq); p.resolve({ err, d0: f.raw[2], d1: f.raw[3] })
+    }
     if (err) log(`ACK error: ${ERR[err] || err}`)
   } else if (f.cmd === CMD.INFO_DATA && f.raw.length >= 8) {
     const live = { core: [...st.live.core], ctrls: [...st.live.ctrls] }
@@ -493,7 +496,40 @@ function Knob({ dragKey, label, value, min, max, unit, step = 1, small = false, 
     <div className={`knobWrap${small ? ' small' : ''}${dimmed ? ' dim' : ''}`} title={tooltip}>
       <div
         className="knob"
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-valuemin={choices ? 0 : min}
+        aria-valuemax={choices ? choices.length - 1 : max}
+        aria-valuenow={choices ? idx : displayVal}
+        aria-valuetext={choices ? choices[idx].t : `${fmt(displayVal)}${unit}`}
         style={{ transform: `rotate(${-135 + norm * 270}deg)` }}
+        onKeyDown={(e) => {
+          let nv: number | null = null
+          if (choices && choices.length > 0) {
+            if (e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'PageUp') nv = choices[clamp(idx + 1, 0, choices.length - 1)].v
+            else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'PageDown') nv = choices[clamp(idx - 1, 0, choices.length - 1)].v
+            else if (e.key === 'Home') nv = choices[0].v
+            else if (e.key === 'End') nv = choices[choices.length - 1].v
+          } else {
+            const kstep = Math.max(step, (max - min) * 0.01)
+            if (e.key === 'ArrowUp' || e.key === 'ArrowRight') nv = clamp(displayVal + kstep, min, max)
+            else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') nv = clamp(displayVal - kstep, min, max)
+            else if (e.key === 'PageUp') nv = clamp(displayVal + kstep * 10, min, max)
+            else if (e.key === 'PageDown') nv = clamp(displayVal - kstep * 10, min, max)
+            else if (e.key === 'Home') nv = min
+            else if (e.key === 'End') nv = max
+            if (nv !== null) nv = clamp(Math.round(nv / step) * step, min, max)
+          }
+          if (nv === null) return
+          e.preventDefault()
+          if (nv !== displayVal) {
+            settleUntil.set(dragKey, Date.now() + (bleChar ? 1500 : 600))
+            showActive(nv)
+            onChange(nv)
+            if (onCommit) onCommit(nv)
+          }
+        }}
         onPointerDown={(e) => {
           activeDragKeys.add(dragKey)
           start.current = { y: e.clientY, n: norm, step }
@@ -574,7 +610,15 @@ function PresetPanel() {
   const file = useRef<HTMLInputElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const logEndRef = useRef<HTMLDivElement>(null)
-  useEffect(() => setName(st.presets[st.selected]?.name || ''), [st.selected, st.presets])
+  const nameEditingRef = useRef(false)
+  const prevSelRef = useRef(st.selected)
+  useEffect(() => {
+    const slotChanged = prevSelRef.current !== st.selected
+    prevSelRef.current = st.selected
+    if (slotChanged || !nameEditingRef.current) {
+      setName(st.presets[st.selected]?.name || '')
+    }
+  }, [st.selected, st.presets])
   useLayoutEffect(() => {
     const scrollBottom = () => {
       const el = logRef.current
@@ -666,10 +710,12 @@ function PresetPanel() {
       ...st.presets.map((p, i) => `preset=${i + 1}|used=${p.used ? 1 : 0}|name=${p.name}|lim=${p.lim.on ? 1 : 0},${p.lim.ceil},${p.lim.knee}|core=${p.core.map(fmt).join(',')}|ctrls=${p.ctrls.map(fmt).join(',')}`),
       'WIDESKY_BACKUP_END',
     ]
+    const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }))
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }))
+    a.href = url
     a.download = 'widesky-backup-v2.txt'
     a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
     log('Export complete')
   }
   const imp = async (text: string) => {
@@ -744,7 +790,7 @@ function PresetPanel() {
         <button onClick={connectUsb}>Connect USB</button>
         <button onClick={connectBle}>Connect Bluetooth</button>
       </div>
-      <button className={`statusPad${st.isConn ? ' connected' : ''}`}>{st.status}</button>
+      <div className={`statusPad${st.isConn ? ' connected' : ''}`} role="status" aria-live="polite">{st.status}</div>
 
       <select value={st.selected} onChange={(e) => chooseAndLoad(Number(e.target.value))}>
         {st.presets.map((p, i) => <option key={i} value={i}>{String(i + 1).padStart(2, '0')} {p.used ? p.name : 'Empty'}{i === st.active ? ' *' : ''}</option>)}
@@ -754,7 +800,7 @@ function PresetPanel() {
         <button className="danger" onClick={del}>Delete</button>
       </div>
       <div className="nameRow">
-        <input value={name} maxLength={16} onChange={(e) => setName(e.target.value)} />
+        <input value={name} maxLength={16} onFocus={() => { nameEditingRef.current = true }} onBlur={() => { nameEditingRef.current = false }} onChange={(e) => setName(e.target.value)} />
         <button onClick={rename}>Rename</button>
       </div>
       <div className="presetActions">
