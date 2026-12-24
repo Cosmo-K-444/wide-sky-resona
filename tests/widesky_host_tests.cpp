@@ -98,10 +98,37 @@ int main()
     check(sizeof(ws_snapshot) == 268u, "ws_snapshot == 268 B");
     check(sizeof(ws_preset_record) == 288u, "ws_preset_record == 288 B");
     check(sizeof(ws_store_header) == 32u, "ws_store_header == 32 B");
-    check(sizeof(ws_store_blob) == 3756u, "ws_store_blob == 3756 B <= 4096 B");
-    std::printf("[Layout] header=%zu B, live=%zu B, 12xpreset=%zu B, total=%zu / 4096 B (%zu B spare)\n",
+    check(sizeof(ws_midi_learn_table) == 80u, "ws_midi_learn_table == 80 B");
+    check(sizeof(ws_store_blob) == 3836u, "ws_store_blob == 3836 B <= 4096 B");
+    std::printf("[Layout] header=%zu B, live=%zu B, 12xpreset=%zu B, learn=%zu B, total=%zu / 4096 B (%zu B spare)\n",
                 sizeof(ws_store_header), sizeof(ws_snapshot), 12 * sizeof(ws_preset_record),
-                sizeof(ws_store_blob), 4096 - sizeof(ws_store_blob));
+                sizeof(ws_midi_learn_table), sizeof(ws_store_blob), 4096 - sizeof(ws_store_blob));
+
+    /* 1b. MIDI Learn Schema v3 Helpers & SysEx Frame Sizing */
+    {
+        ws_midi_learn_table lt{};
+        ws_midi_learn_init_defaults(&lt);
+        check(lt.ver == WS_LEARN_TABLE_VER && lt.pool_cnt == 5u && lt.direct_cnt == 12u, "MIDI Learn defaults header");
+        check(lt.targets[0].cc == WS_LEARN_NONE && lt.preset_pc[11] == WS_LEARN_NONE && !ws_direct_is_used(lt.direct[0]),
+              "MIDI Learn defaults all unmapped");
+        /* Verify PC 127 does NOT collide with WS_LEARN_NONE (0xFF) */
+        ws_direct_preset_map dpc127 = ws_direct_pack(11u, 1, 127u);
+        check(ws_direct_is_used(dpc127) && ws_direct_is_mapped(dpc127) && ws_direct_is_pc(dpc127) &&
+              ws_direct_slot(dpc127) == 11u && dpc127.num == 127u,
+              "Direct preset PC 127 packs without colliding with 0xFF");
+        check(ws_cc_relative_delta(WS_KNOB_REL_65_63, 65u) == 1 &&
+              ws_cc_relative_delta(WS_KNOB_REL_65_63, 63u) == -1 &&
+              ws_cc_relative_delta(WS_KNOB_REL_65_63, 64u) == 0,
+              "Relative 65-63 binary offset deltas exact");
+        check(ws_cc_relative_delta(WS_KNOB_REL_1_127, 1u) == 1 &&
+              ws_cc_relative_delta(WS_KNOB_REL_1_127, 127u) == -1 &&
+              ws_cc_relative_delta(WS_KNOB_REL_1_127, 126u) == -2 &&
+              ws_cc_relative_delta(WS_KNOB_REL_1_127, 0u) == 0,
+              "Relative 1-127 two's complement deltas exact");
+        uint8_t lframe[WS_SYSEX_MAX_FRAME];
+        uint32_t ln = ws_sysex_build(WS_CMD_LEARN_DATA, 5u, (const uint8_t *)&lt, WS_LEARN_TABLE_RAW, lframe, sizeof(lframe));
+        check(ln == 103u && ln <= WS_SYSEX_MAX_FRAME, "LEARN_DATA single SysEx frame is 103 B <= 256 B");
+    }
 
     /* 2. Packed State Mutual Exclusion (Detail 2) */
     uint32_t st = WS_STATE_REVERB_ON;

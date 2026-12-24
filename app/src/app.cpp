@@ -144,6 +144,13 @@ struct AppState {
     uint8_t       read_all_slot;
     uint8_t       read_all_seq;
     uint32_t      read_all_port;
+    uint8_t       learn_active;
+    uint8_t       learn_kind;
+    uint8_t       learn_idx;
+    uint8_t       learn_slot;
+    uint32_t      learn_reply_port;
+    uint8_t       learn_reply_seq;
+    uint8_t       learn_from_editor;
     int16_t       sin_lut[256];
     Particle      particles[kParticleCount];
 };
@@ -204,7 +211,7 @@ int name_valid(const char *buf, uint32_t len)
 
 uint32_t store_crc(const ws_store_blob *b)
 {
-    return ws_crc32(&b->live, sizeof(ws_snapshot) + sizeof(b->presets));
+    return ws_crc32(&b->live, sizeof(ws_snapshot) + sizeof(b->presets) + sizeof(b->midi_learn));
 }
 
 int store_save(AppState *s)
@@ -243,6 +250,7 @@ void init_factory_store(AppState *s)
     for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) {
         ws_build_factory_preset(i, &s->store.presets[i]);
     }
+    ws_midi_learn_init_defaults(&s->store.midi_learn);
     /* Boot live from Factory Preset 1 (Room), Freeze & Infinite released */
     s->store.live = s->store.presets[0].snap;
     s->store.live.core[WS_CORE_STATE] = (float)(cur_packed_state(s) & WS_STATE_REVERB_ON);
@@ -705,6 +713,40 @@ void tx_info(AppState *s, uint32_t port, uint8_t seq)
     send_sysex_raw(s, port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
 }
 
+void tx_learn_data(AppState *s, uint32_t port, uint8_t seq)
+{
+    uint8_t raw[WS_LEARN_TABLE_RAW];
+    memcpy(raw, &s->store.midi_learn, WS_LEARN_TABLE_RAW);
+    send_sysex_raw(s, port, WS_CMD_LEARN_DATA, seq, raw, WS_LEARN_TABLE_RAW);
+}
+
+void tx_learn_event(AppState *s, uint32_t port, uint8_t seq, uint8_t status,
+                    uint8_t kind, uint8_t idx, uint8_t slot, uint8_t is_pc, uint8_t num)
+{
+    uint8_t raw[WS_LEARN_EVENT_RAW] = { status, kind, idx, slot, is_pc, num };
+    send_sysex_raw(s, port, WS_CMD_LEARN_EVENT, seq, raw, WS_LEARN_EVENT_RAW);
+}
+
+int learn_target_valid(uint8_t kind, uint8_t idx, uint8_t slot)
+{
+    if (kind == WS_LK_CC_TARGET) return idx < WS_LEARN_CC_TARGETS;
+    if (kind == WS_LK_PRESET_PC) return idx < WIDESKY_PRESET_COUNT;
+    if (kind == WS_LK_DIRECT) return idx < WS_LEARN_DIRECT_MAX && (slot < WIDESKY_PRESET_COUNT || slot == WS_LEARN_NONE);
+    return 0;
+}
+
+void clear_learn_entry(AppState *s, uint8_t kind, uint8_t idx)
+{
+    if (kind == WS_LK_CC_TARGET && idx < WS_LEARN_CC_TARGETS) {
+        s->store.midi_learn.targets[idx].cc = WS_LEARN_NONE;
+    } else if (kind == WS_LK_PRESET_PC && idx < WIDESKY_PRESET_COUNT) {
+        s->store.midi_learn.preset_pc[idx] = WS_LEARN_NONE;
+    } else if (kind == WS_LK_DIRECT && idx < WS_LEARN_DIRECT_MAX) {
+        s->store.midi_learn.direct[idx].slot_flags = WS_LEARN_NONE;
+        s->store.midi_learn.direct[idx].num = WS_LEARN_NONE;
+    }
+}
+
 /* ---- SysEx Command Handler (channel-independent!) ------------------------- */
 void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
 {
@@ -1022,6 +1064,86 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             int rc = P->setting_set(RESONA_SETTING_MIDI_CHANNEL, (int32_t)raw[0]);
             if (rc == RESONA_OK) s->midi_channel = (int32_t)raw[0];
             send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], 0u);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_GET_LEARN:
+            tx_learn_data(s, port, seq);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, 0u, 0u);
+            break;
+
+        case WS_CMD_SET_LEARN: {
+            if (raw_len != WS_LEARN_TABLE_RAW) {
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_CHUNK, (uint8_t)raw_len, 0u);
+                break;
+            }
+            ws_midi_learn_table next{};
+            memcpy(&next, raw, WS_LEARN_TABLE_RAW);
+            ws_midi_learn_sanitize(&next);
+            s->store.midi_learn = next;
+            int rc = store_save(s);
+            if (rc == RESONA_OK) tx_learn_data(s, port, seq);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, 0u, 0u);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_START_LEARN: {
+            if (raw_len < 2u) {
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u);
+                break;
+            }
+            uint8_t kind = raw[0], idx = raw[1], slot = raw_len >= 3u ? raw[2] : (uint8_t)WS_LEARN_NONE;
+            if (!learn_target_valid(kind, idx, slot)) {
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, kind, idx);
+                break;
+            }
+            if (kind == WS_LK_DIRECT && slot == WS_LEARN_NONE) {
+                slot = ws_direct_is_used(s->store.midi_learn.direct[idx]) ? ws_direct_slot(s->store.midi_learn.direct[idx]) : 0u;
+            }
+            s->learn_active = 1u;
+            s->learn_kind = kind;
+            s->learn_idx = idx;
+            s->learn_slot = slot;
+            s->learn_reply_port = port;
+            s->learn_reply_seq = seq;
+            s->learn_from_editor = 1u;
+            tx_learn_event(s, port, seq, WS_LE_WAITING, kind, idx, slot, 0u, WS_LEARN_NONE);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, kind, idx);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_CANCEL_LEARN: {
+            uint8_t k = s->learn_kind, ix = s->learn_idx, sl = s->learn_slot;
+            s->learn_active = 0u;
+            s->learn_from_editor = 0u;
+            tx_learn_event(s, port, seq, WS_LE_CANCELLED, k, ix, sl, 0u, WS_LEARN_NONE);
+            send_ack(s, port, seq, cmd, WS_ERR_OK, k, ix);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_CLEAR_LEARN: {
+            if (raw_len < 2u || !learn_target_valid(raw[0], raw[1], WS_LEARN_NONE)) {
+                send_ack(s, port, seq, cmd, WS_ERR_BAD_VALUE, 0u, 0u);
+                break;
+            }
+            clear_learn_entry(s, raw[0], raw[1]);
+            int rc = store_save(s);
+            if (rc == RESONA_OK) tx_learn_data(s, port, seq);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, raw[0], raw[1]);
+            s->dirty = 1;
+            break;
+        }
+
+        case WS_CMD_RESET_LEARN: {
+            ws_midi_learn_init_defaults(&s->store.midi_learn);
+            s->learn_active = 0u;
+            int rc = store_save(s);
+            if (rc == RESONA_OK) tx_learn_data(s, port, seq);
+            send_ack(s, port, seq, cmd, rc == RESONA_OK ? WS_ERR_OK : WS_ERR_STORAGE, 0u, 0u);
             s->dirty = 1;
             break;
         }
@@ -1700,6 +1822,13 @@ int app_init(void *state, const resona_platform *platform)
     s->read_all_slot = 0u;
     s->read_all_seq = 0u;
     s->read_all_port = 0u;
+    s->learn_active = 0u;
+    s->learn_kind = 0u;
+    s->learn_idx = 0u;
+    s->learn_slot = 0u;
+    s->learn_reply_port = 0u;
+    s->learn_reply_seq = 0u;
+    s->learn_from_editor = 0u;
     if (P->device_info) {
         resona_device_info di{};
         P->device_info(&di);
@@ -1720,7 +1849,8 @@ int app_init(void *state, const resona_platform *platform)
             s->store.header.preset_count == WIDESKY_PRESET_COUNT &&
             s->store.header.crc32 == store_crc(&s->store)) {
             s->store_ok = 1;
-            /* Upgrade older store blobs seamlessly without wiping presets: fill default limiter */
+            ws_midi_learn_sanitize(&s->store.midi_learn);
+            /* Upgrade older store flags seamlessly without wiping presets: fill default limiter */
             if ((s->store.header.reserved[0] & (1u << 24)) == 0u) {
                 set_live_limiter(s, (uint8_t)WS_LIM_DEFAULT_ON, (uint8_t)WS_LIM_DEFAULT_CEIL, (uint8_t)WS_LIM_DEFAULT_KNEE);
                 for (uint32_t i = 0u; i < WIDESKY_PRESET_COUNT; ++i) {
@@ -1731,6 +1861,24 @@ int app_init(void *state, const resona_platform *platform)
             }
             /* Guard 12: boot releases Freeze & Infinite, preserves Reverb ON/OFF + live + 12 presets */
             s->store.live.core[WS_CORE_STATE] = (float)(cur_packed_state(s) & WS_STATE_REVERB_ON);
+        } else if (s->store.header.magic == WIDESKY_STORE_MAGIC &&
+                   (s->store.header.version == 1u || s->store.header.version == 2u) &&
+                   s->store.header.preset_count == WIDESKY_PRESET_COUNT &&
+                   s->store.header.crc32 == ws_crc32(&s->store.live, WS_STORE_V2_PAYLOAD_BYTES)) {
+            /* Lossless v1/v2 -> v3 migration: preserve all 12 presets, live settings & limiter */
+            s->store_ok = 1;
+            if ((s->store.header.reserved[0] & (1u << 24)) == 0u) {
+                set_live_limiter(s, (uint8_t)WS_LIM_DEFAULT_ON, (uint8_t)WS_LIM_DEFAULT_CEIL, (uint8_t)WS_LIM_DEFAULT_KNEE);
+                for (uint32_t i = 0u; i < WIDESKY_PRESET_COUNT; ++i) {
+                    s->store.presets[i].lim_on   = (uint8_t)WS_LIM_DEFAULT_ON;
+                    s->store.presets[i].lim_ceil = (uint8_t)WS_LIM_DEFAULT_CEIL;
+                    s->store.presets[i].lim_knee = (uint8_t)WS_LIM_DEFAULT_KNEE;
+                }
+            }
+            ws_midi_learn_init_defaults(&s->store.midi_learn);
+            s->store.live.core[WS_CORE_STATE] = (float)(cur_packed_state(s) & WS_STATE_REVERB_ON);
+            store_save(s);
+            set_status(s, "MIGRATED STORE TO V3");
         } else if (s->store.header.magic == 0u || s->store.header.magic == 0xFFFFFFFFu) {
             /* First run: write 12 factory presets */
             init_factory_store(s);

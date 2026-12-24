@@ -17,12 +17,12 @@ extern "C" {
 
 /* ---- Identity & Versioning ------------------------------------------------ */
 #define WIDESKY_VERSION_STR      "0.1.0"
-#define WIDESKY_SCHEMA_VERSION   1u
+#define WIDESKY_SCHEMA_VERSION   3u
 #define WIDESKY_MODULE_ID        "com.cosmo.widesky.reverb"
 #define WIDESKY_APP_ID           "com.cosmo.widesky.app"
 #define WIDESKY_BACKUP_OPEN      "WIDESKY_BACKUP_BEGIN"
 #define WIDESKY_BACKUP_CLOSE     "WIDESKY_BACKUP_END"
-#define WIDESKY_BACKUP_VERSION   2u  /* v2 adds per-preset lim=on,ceil,knee (imports v1) */
+#define WIDESKY_BACKUP_VERSION   3u  /* v3 adds global midi_learn table (imports v1 & v2) */
 
 /* ---- Counts --------------------------------------------------------------- */
 #define WIDESKY_MACHINE_COUNT    12u
@@ -486,8 +486,160 @@ static inline float ws_cc_to_decay_ms(uint32_t machine, uint8_t cc,
     return fn_exp2f(fn_log2f(lo) + t * (fn_log2f(hi) - fn_log2f(lo)));
 }
 
-/* ---- Exact app_store Layout (Detail 1: 3,756 / 4,096 B) ------------------- */
+/* ---- MIDI Learn Specification (Schema v3, 80 B global table) -------------- */
+#define WS_LEARN_TABLE_VER      1u
+#define WS_LEARN_CC_TARGETS     20u
+#define WS_LEARN_DIRECT_MAX     12u
+#define WS_LEARN_NONE           0xFFu
+#define WS_DIRECT_PC_BIT        0x40u /* slot_flags bit6: 0=CC, 1=PC */
+#define WS_DIRECT_MAPPED_BIT    0x80u /* slot_flags bit7: 1=mapped (num 0..127 valid, incl. PC 127) */
+
+/* CC Target indices (0..19) */
+enum {
+    /* 4 Switches (mode: 0=Follow 64..127/0..63, 1=Toggle on press >=64) */
+    WS_LT_REVERB      = 0,
+    WS_LT_FREEZE      = 1,
+    WS_LT_INFINITE    = 2,
+    WS_LT_LIM_ON      = 3,
+    /* 9 Core Knobs (mode: 0=Absolute, 1=Rel 65-63 binary offset, 2=Rel 1-127 two's comp) */
+    WS_LT_MACHINE     = 4,
+    WS_LT_DECAY       = 5,
+    WS_LT_PREDELAY    = 6,
+    WS_LT_MIX         = 7,
+    WS_LT_TONE        = 8,
+    WS_LT_MOD         = 9,
+    WS_LT_LIM_CEIL    = 10,
+    WS_LT_LIM_KNEE    = 11,
+    WS_LT_PRESET_KNOB = 12,
+    /* 5 Shared Control Pool Knobs (by control position 1..5) */
+    WS_LT_CTRL1       = 13,
+    WS_LT_CTRL2       = 14,
+    WS_LT_CTRL3       = 15,
+    WS_LT_CTRL4       = 16,
+    WS_LT_CTRL5       = 17,
+    /* 2 Preset Step Buttons (press >=64, wrap 0..11, independent) */
+    WS_LT_PRESET_NEXT = 18,
+    WS_LT_PRESET_PREV = 19
+};
+
+enum { WS_SW_FOLLOW = 0u, WS_SW_TOGGLE = 1u };
+enum { WS_KNOB_ABS = 0u, WS_KNOB_REL_65_63 = 1u, WS_KNOB_REL_1_127 = 2u };
+enum { WS_LK_CC_TARGET = 0u, WS_LK_PRESET_PC = 1u, WS_LK_DIRECT = 2u };
+enum { WS_LE_WAITING = 0u, WS_LE_CAPTURED = 1u, WS_LE_CANCELLED = 2u };
+
+static inline int ws_lt_is_switch(uint32_t idx) { return idx <= WS_LT_LIM_ON; }
+static inline int ws_lt_is_knob(uint32_t idx) { return idx >= WS_LT_MACHINE && idx <= WS_LT_CTRL5; }
+static inline int ws_lt_is_button(uint32_t idx) { return idx == WS_LT_PRESET_NEXT || idx == WS_LT_PRESET_PREV; }
+
+static inline int32_t ws_cc_relative_delta(uint8_t mode, uint8_t val)
+{
+    uint8_t v = (uint8_t)(val & 0x7Fu);
+    if (mode == WS_KNOB_REL_65_63) return (int32_t)v - 64;
+    if (mode == WS_KNOB_REL_1_127) {
+        if (v == 0u) return 0;
+        return (v < 64u) ? (int32_t)v : ((int32_t)v - 128);
+    }
+    return 0;
+}
+
+typedef struct ws_cc_target_map {
+    uint8_t cc;   /* 0..127, or WS_LEARN_NONE (0xFF) */
+    uint8_t mode; /* switch: 0/1; knob: 0/1/2; button: 0 */
+} ws_cc_target_map; /* 2 bytes */
+
+typedef struct ws_direct_preset_map {
+    uint8_t slot_flags; /* 0xFF=unused; else bits0..3=slot(0..11), bit6=is_pc, bit7=mapped */
+    uint8_t num;        /* 0..127 (valid when bit7 set), or 0xFF if unmapped */
+} ws_direct_preset_map; /* 2 bytes */
+
+typedef struct ws_midi_learn_table {
+    uint8_t ver;                                      /* 1 B: WS_LEARN_TABLE_VER (1) */
+    uint8_t pool_cnt;                                 /* 1 B: 5 */
+    uint8_t direct_cnt;                               /* 1 B: 12 */
+    uint8_t reserved;                                 /* 1 B: 0 */
+    ws_cc_target_map targets[WS_LEARN_CC_TARGETS];    /* 40 B */
+    uint8_t preset_pc[WIDESKY_PRESET_COUNT];          /* 12 B */
+    ws_direct_preset_map direct[WS_LEARN_DIRECT_MAX]; /* 24 B */
+} ws_midi_learn_table;                                /* 80 B exact */
+
+static inline int ws_direct_is_used(ws_direct_preset_map d)
+{
+    return d.slot_flags != WS_LEARN_NONE && (d.slot_flags & 0x0Fu) < WIDESKY_PRESET_COUNT;
+}
+static inline uint8_t ws_direct_slot(ws_direct_preset_map d) { return (uint8_t)(d.slot_flags & 0x0Fu); }
+static inline int ws_direct_is_mapped(ws_direct_preset_map d)
+{
+    return ws_direct_is_used(d) && ((d.slot_flags & WS_DIRECT_MAPPED_BIT) != 0u) && (d.num <= 127u);
+}
+static inline int ws_direct_is_pc(ws_direct_preset_map d) { return (d.slot_flags & WS_DIRECT_PC_BIT) != 0u; }
+static inline ws_direct_preset_map ws_direct_pack(uint8_t slot, int is_pc, uint8_t num)
+{
+    ws_direct_preset_map d;
+    if (slot >= WIDESKY_PRESET_COUNT || num > 127u) {
+        d.slot_flags = WS_LEARN_NONE;
+        d.num = WS_LEARN_NONE;
+        return d;
+    }
+    d.slot_flags = (uint8_t)((slot & 0x0Fu) | WS_DIRECT_MAPPED_BIT | (is_pc ? WS_DIRECT_PC_BIT : 0u));
+    d.num = (uint8_t)(num & 0x7Fu);
+    return d;
+}
+
+static inline void ws_midi_learn_init_defaults(ws_midi_learn_table *t)
+{
+    if (!t) return;
+    t->ver = (uint8_t)WS_LEARN_TABLE_VER;
+    t->pool_cnt = (uint8_t)WIDESKY_CTRL_PER_MACHINE;
+    t->direct_cnt = (uint8_t)WS_LEARN_DIRECT_MAX;
+    t->reserved = 0u;
+    for (uint32_t i = 0; i < WS_LEARN_CC_TARGETS; ++i) {
+        t->targets[i].cc = WS_LEARN_NONE;
+        t->targets[i].mode = 0u;
+    }
+    for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) t->preset_pc[i] = WS_LEARN_NONE;
+    for (uint32_t i = 0; i < WS_LEARN_DIRECT_MAX; ++i) {
+        t->direct[i].slot_flags = WS_LEARN_NONE;
+        t->direct[i].num = WS_LEARN_NONE;
+    }
+}
+
+static inline void ws_midi_learn_sanitize(ws_midi_learn_table *t)
+{
+    if (!t) return;
+    t->ver = (uint8_t)WS_LEARN_TABLE_VER;
+    t->pool_cnt = (uint8_t)WIDESKY_CTRL_PER_MACHINE;
+    t->direct_cnt = (uint8_t)WS_LEARN_DIRECT_MAX;
+    t->reserved = 0u;
+    for (uint32_t i = 0; i < WS_LEARN_CC_TARGETS; ++i) {
+        if (t->targets[i].cc > 127u) t->targets[i].cc = WS_LEARN_NONE;
+        if (ws_lt_is_switch(i)) {
+            if (t->targets[i].mode > WS_SW_TOGGLE) t->targets[i].mode = WS_SW_FOLLOW;
+        } else if (ws_lt_is_knob(i)) {
+            if (t->targets[i].mode > WS_KNOB_REL_1_127) t->targets[i].mode = WS_KNOB_ABS;
+        } else {
+            t->targets[i].mode = 0u;
+        }
+    }
+    for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) {
+        if (t->preset_pc[i] > 127u) t->preset_pc[i] = WS_LEARN_NONE;
+    }
+    for (uint32_t i = 0; i < WS_LEARN_DIRECT_MAX; ++i) {
+        if (!ws_direct_is_used(t->direct[i])) {
+            t->direct[i].slot_flags = WS_LEARN_NONE;
+            t->direct[i].num = WS_LEARN_NONE;
+        } else if ((t->direct[i].slot_flags & WS_DIRECT_MAPPED_BIT) == 0u || t->direct[i].num > 127u) {
+            t->direct[i].slot_flags = (uint8_t)(t->direct[i].slot_flags & 0x0Fu);
+            t->direct[i].num = WS_LEARN_NONE;
+        } else {
+            t->direct[i].slot_flags = (uint8_t)((t->direct[i].slot_flags & (0x0Fu | WS_DIRECT_PC_BIT | WS_DIRECT_MAPPED_BIT)));
+        }
+    }
+}
+
+/* ---- Exact app_store Layout (Schema v3: 3,836 / 4,096 B, 260 B spare) ----- */
 #define WIDESKY_STORE_MAGIC   0x57534B59u /* "WSKY" */
+#define WS_STORE_V2_BYTES         3756u
+#define WS_STORE_V2_PAYLOAD_BYTES (WS_STORE_V2_BYTES - 32u) /* 3,724 B */
 
 typedef struct ws_snapshot {
     float core[WIDESKY_CORE_PARAMS];    /* machine, decay, predelay, mix, tone, mod, state */
@@ -505,26 +657,31 @@ typedef struct ws_preset_record {
 
 typedef struct ws_store_header {
     uint32_t magic;                     /* WIDESKY_STORE_MAGIC */
-    uint32_t version;                   /* WIDESKY_SCHEMA_VERSION */
+    uint32_t version;                   /* WIDESKY_SCHEMA_VERSION (3) */
     uint32_t preset_count;              /* 12 */
     int32_t  active_preset;             /* 0..11 or -1 */
     uint32_t flags;                     /* bit0 = initialized */
     uint32_t reserved[2];               /* reserved[0]: live lim_on|(ceil<<8)|(knee<<16)|(1<<24) */
-    uint32_t crc32;                     /* CRC32 of bytes after header (live + presets) */
+    uint32_t crc32;                     /* CRC32 of bytes after header (live + presets + midi_learn) */
 } ws_store_header;                      /* 32 bytes */
 
 typedef struct ws_store_blob {
     ws_store_header header;                        /*    32 B */
     ws_snapshot live;                              /*   268 B */
     ws_preset_record presets[WIDESKY_PRESET_COUNT];/* 3,456 B */
-} ws_store_blob;                                   /* 3,756 B / 4,096 B */
+    ws_midi_learn_table midi_learn;                /*    80 B */
+} ws_store_blob;                                   /* 3,836 B / 4,096 B (260 B spare) */
 
 /* Compile-time layout assertions (C11 / C++) */
 #ifdef __cplusplus
 static_assert(sizeof(ws_snapshot) == 268u, "ws_snapshot must be 268 bytes");
 static_assert(sizeof(ws_preset_record) == 288u, "ws_preset_record must be 288 bytes");
 static_assert(sizeof(ws_store_header) == 32u, "ws_store_header must be 32 bytes");
-static_assert(sizeof(ws_store_blob) == 3756u, "ws_store_blob must be 3756 bytes");
+static_assert(sizeof(ws_cc_target_map) == 2u, "ws_cc_target_map must be 2 bytes");
+static_assert(sizeof(ws_direct_preset_map) == 2u, "ws_direct_preset_map must be 2 bytes");
+static_assert(sizeof(ws_midi_learn_table) == 80u, "ws_midi_learn_table must be 80 bytes");
+static_assert(offsetof(ws_store_blob, midi_learn) == WS_STORE_V2_BYTES, "midi_learn must append right after v2 layout");
+static_assert(sizeof(ws_store_blob) == 3836u, "ws_store_blob must be 3836 bytes");
 #endif
 
 /* ---- CRC-32 (IEEE 802.3, table-free to keep binary tiny) ------------------ */

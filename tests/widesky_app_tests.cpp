@@ -373,6 +373,108 @@ static void run_tests()
     send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_SELECTOR, 5);
     send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_CUSTOMIZE, 3);
     check(g_mod_params[WS_P_MOD] == mod_before, "Pedal CUSTOMIZE turn ignores Modulation on Reflections");
+
+    /* 6. Lossless v2 -> v3 flash migration preserves all 12 presets, live settings & limiter */
+    for (uint32_t old_ver = 1u; old_ver <= 2u; ++old_ver) {
+        std::memset(g_store, 0xFF, sizeof(g_store));
+        ws_store_blob old_blob{};
+        old_blob.header.magic = WIDESKY_STORE_MAGIC;
+        old_blob.header.version = old_ver;
+        old_blob.header.preset_count = WIDESKY_PRESET_COUNT;
+        old_blob.header.active_preset = 5;
+        old_blob.header.flags = 1u;
+        old_blob.header.reserved[0] = (1u << 24) | 1u | (82u << 8) | (45u << 16); /* ON, ceil 82, knee 45 */
+        for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) ws_build_factory_preset(i, &old_blob.presets[i]);
+        std::memset(old_blob.presets[5].name, 0, WIDESKY_NAME_MAX);
+        std::memcpy(old_blob.presets[5].name, "KeepMeV2", 8u);
+        old_blob.presets[5].lim_on = 1u;
+        old_blob.presets[5].lim_ceil = 77u;
+        old_blob.presets[5].lim_knee = 33u;
+        old_blob.presets[5].snap.core[WS_P_MIX] = 63.5f;
+        old_blob.live = old_blob.presets[5].snap;
+        old_blob.live.core[WS_CORE_STATE] = (float)(WS_STATE_REVERB_ON | WS_STATE_FREEZE);
+        old_blob.header.crc32 = ws_crc32(&old_blob.live, WS_STORE_V2_PAYLOAD_BYTES);
+        std::memcpy(g_store, &old_blob, WS_STORE_V2_BYTES);
+
+        g_store_write_rc = RESONA_OK;
+        g_sent.clear();
+        state_buf.assign(app->state_size, 0u);
+        plat = make_platform();
+        check(app->init(state_buf.data(), &plat) == 0, "v1/v2->v3 migration boot succeeds");
+
+        ws_store_blob migrated{};
+        std::memcpy(&migrated, g_store, sizeof(migrated));
+        check(migrated.header.version == WIDESKY_SCHEMA_VERSION, "Migrated flash bumped to schema v3");
+        check(migrated.header.active_preset == 5, "Migration preserves active_preset");
+        check(std::memcmp(migrated.presets[5].name, "KeepMeV2", 8u) == 0, "Migration preserves preset name");
+        check(migrated.presets[5].lim_on == 1u && migrated.presets[5].lim_ceil == 77u && migrated.presets[5].lim_knee == 33u,
+              "Migration preserves per-preset limiter");
+        check(migrated.presets[5].snap.core[WS_P_MIX] == 63.5f && migrated.live.core[WS_P_MIX] == 63.5f,
+              "Migration preserves exact float32 live and preset values");
+        check(migrated.live.core[WS_CORE_STATE] == (float)WS_STATE_REVERB_ON,
+              "Migration releases Freeze on boot (Guard 12)");
+        check(migrated.midi_learn.ver == WS_LEARN_TABLE_VER && migrated.midi_learn.targets[0].cc == WS_LEARN_NONE,
+              "Migration initializes unmapped midi_learn defaults");
+        check(migrated.header.crc32 == ws_crc32(&migrated.live, sizeof(ws_snapshot) + sizeof(migrated.presets) + sizeof(migrated.midi_learn)),
+              "Migrated flash has valid v3 CRC32");
+    }
+
+    /* 7. MIDI Learn SysEx GET_LEARN / SET_LEARN / CLEAR_LEARN / RESET_LEARN round-trip */
+    reset_env(state_buf, plat, app);
+    ws_midi_learn_table lt{};
+    ws_midi_learn_init_defaults(&lt);
+    lt.targets[WS_LT_REVERB] = { 14u, WS_SW_TOGGLE };
+    lt.targets[WS_LT_DECAY]  = { 15u, WS_KNOB_REL_65_63 };
+    lt.preset_pc[2] = 42u;
+    lt.direct[0] = ws_direct_pack(7u, 1, 127u);
+
+    g_sent.clear();
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_SET_LEARN, 60u,
+                      (const uint8_t *)&lt, WS_LEARN_TABLE_RAW);
+    bool got_set_data = false, got_set_ack = false;
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (!parse_sent(m, cmd, s, raw, rlen)) continue;
+        if (cmd == WS_CMD_LEARN_DATA && rlen == WS_LEARN_TABLE_RAW) {
+            ws_midi_learn_table rx{};
+            std::memcpy(&rx, raw, WS_LEARN_TABLE_RAW);
+            got_set_data = (rx.targets[WS_LT_REVERB].cc == 14u && rx.targets[WS_LT_REVERB].mode == WS_SW_TOGGLE &&
+                            rx.targets[WS_LT_DECAY].cc == 15u && rx.targets[WS_LT_DECAY].mode == WS_KNOB_REL_65_63 &&
+                            rx.preset_pc[2] == 42u && ws_direct_is_mapped(rx.direct[0]) && rx.direct[0].num == 127u);
+        }
+        if (cmd == WS_CMD_ACK && s == 60u && rlen >= 4u && raw[0] == WS_CMD_SET_LEARN && raw[1] == WS_ERR_OK) got_set_ack = true;
+    }
+    check(got_set_data && got_set_ack, "SET_LEARN persists and echoes 80-byte table + ACK");
+
+    g_sent.clear();
+    uint8_t clr[2] = { WS_LK_CC_TARGET, WS_LT_REVERB };
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_CLEAR_LEARN, 61u, clr, 2u);
+    bool cleared_reverb_kept_decay = false;
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (parse_sent(m, cmd, s, raw, rlen) && cmd == WS_CMD_LEARN_DATA && rlen == WS_LEARN_TABLE_RAW) {
+            ws_midi_learn_table rx{};
+            std::memcpy(&rx, raw, WS_LEARN_TABLE_RAW);
+            cleared_reverb_kept_decay = (rx.targets[WS_LT_REVERB].cc == WS_LEARN_NONE && rx.targets[WS_LT_DECAY].cc == 15u);
+        }
+    }
+    check(cleared_reverb_kept_decay, "CLEAR_LEARN clears only requested target");
+
+    g_sent.clear();
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_RESET_LEARN, 62u, nullptr, 0u);
+    bool reset_all_ok = false;
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW];
+        uint32_t rlen = 0;
+        if (parse_sent(m, cmd, s, raw, rlen) && cmd == WS_CMD_LEARN_DATA && rlen == WS_LEARN_TABLE_RAW) {
+            ws_midi_learn_table rx{};
+            std::memcpy(&rx, raw, WS_LEARN_TABLE_RAW);
+            reset_all_ok = (rx.targets[WS_LT_DECAY].cc == WS_LEARN_NONE && rx.preset_pc[2] == WS_LEARN_NONE && !ws_direct_is_used(rx.direct[0]));
+        }
+    }
+    check(reset_all_ok, "RESET_LEARN clears entire table");
 }
 
 } /* namespace test_harness */

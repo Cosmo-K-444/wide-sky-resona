@@ -56,15 +56,25 @@ enum {
     WS_CMD_LOAD_PRESET = 0x0B, /* Req: [slot 0..11] loads preset into live */
     WS_CMD_COPY_PRESET = 0x0C, /* Req: [src_slot 0..11, dst_slot 0..11] */
     WS_CMD_GET_INFO    = 0x0D, /* Req: empty; returns schema, count, active, midi_ch, diag */
-    WS_CMD_SET_MIDI_CH = 0x0E, /* Req: [channel 0..16] (0=omni); writes global setting */
-    WS_CMD_SET_STATE   = 0x0F, /* Req: [packed_state 0..5] (reverb/freeze/infinite) */
-    WS_CMD_SET_LIMITER = 0x10, /* Req: [lim_on 0/1, lim_ceil 50..100, lim_knee 0..100] */
+    WS_CMD_SET_MIDI_CH  = 0x0E, /* Req: [channel 0..16] (0=omni); writes global setting */
+    WS_CMD_SET_STATE    = 0x0F, /* Req: [packed_state 0..5] (reverb/freeze/infinite) */
+    WS_CMD_SET_LIMITER  = 0x10, /* Req: [lim_on 0/1, lim_ceil 50..100, lim_knee 0..100] */
+
+    /* MIDI Learn commands (Schema v3, all single-frame <= 103 B < 256 B) */
+    WS_CMD_GET_LEARN    = 0x11, /* Req: empty; replies LEARN_DATA (80 B raw = 103 B) + ACK */
+    WS_CMD_SET_LEARN    = 0x12, /* Req: 80 B raw ws_midi_learn_table; saves, replies LEARN_DATA + ACK */
+    WS_CMD_START_LEARN  = 0x13, /* Req: [kind(0..2), idx(0..19), slot(0..11 or 0xFF)] */
+    WS_CMD_CANCEL_LEARN = 0x14, /* Req: empty; cancels active learn wait */
+    WS_CMD_CLEAR_LEARN  = 0x15, /* Req: [kind(0..2), idx(0..19)] clears single entry */
+    WS_CMD_RESET_LEARN  = 0x16, /* Req: empty; resets entire learn table to unmapped */
 
     /* Replies (Box App -> Web Editor) */
-    WS_CMD_ACK         = 0x40, /* [orig_cmd, err_code, detail0, detail1] */
-    WS_CMD_PRESET_DATA = 0x41, /* [slot, total=12, chunk_idx, chunk_cnt=2, data...] */
-    WS_CMD_LIVE_DATA   = 0x42, /* [chunk_idx, chunk_cnt=2, active_slot+128, data...] */
-    WS_CMD_INFO_DATA   = 0x43  /* info/readback packet */
+    WS_CMD_ACK          = 0x40, /* [orig_cmd, err_code, detail0, detail1] (+ optional f32 LE) */
+    WS_CMD_PRESET_DATA  = 0x41, /* [slot, total=12, chunk_idx, chunk_cnt=2, data...] */
+    WS_CMD_LIVE_DATA    = 0x42, /* [chunk_idx, chunk_cnt=2, active_slot+128, data...] */
+    WS_CMD_INFO_DATA    = 0x43, /* info/readback packet */
+    WS_CMD_LEARN_DATA   = 0x44, /* 80 B raw ws_midi_learn_table (103 B SysEx frame) */
+    WS_CMD_LEARN_EVENT  = 0x45  /* [status(0=wait,1=cap,2=cancel), kind, idx, slot, is_pc, num] */
 };
 
 /* ---- Error Codes (in ACK[1]) ---------------------------------------------- */
@@ -101,6 +111,11 @@ enum {
  *               ctrls[28..59](128)] = 130 bytes raw -> 149 enc + 11 = 160 B! */
 #define WS_LIVE_CHUNK0_RAW     (3u + 3u + 7u * 4u + WS_PRESET_CHUNK0_CTRLS * 4u)       /* 146 */
 #define WS_LIVE_CHUNK1_RAW     (2u + WS_PRESET_CHUNK1_CTRLS * 4u)                      /* 130 */
+
+/* MIDI Learn Table Sizing:
+ * 80 bytes raw -> 92 enc + 11 framing = 103 bytes (single frame <= 256 B). */
+#define WS_LEARN_TABLE_RAW     80u
+#define WS_LEARN_EVENT_RAW     6u
 
 /* ---- 8-in-7 Encoding / Decoding (all payload bytes guaranteed <= 0x7F) ---- */
 static inline uint32_t ws_7bit_encoded_len(uint32_t raw_len)
