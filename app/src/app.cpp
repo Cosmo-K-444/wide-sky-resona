@@ -42,7 +42,25 @@ static constexpr const char kRenameAlphabet[] =
 static constexpr uint32_t kRenameAlphaLen = sizeof(kRenameAlphabet) - 1u;
 
 /* Pages */
-enum { PAGE_CORE = 0, PAGE_CTRLS = 1, PAGE_PRESETS = 2, PAGE_INFO = 3, PAGE_COUNT = 4 };
+enum { PAGE_CORE = 0, PAGE_CTRLS = 1, PAGE_PRESETS = 2, PAGE_INFO = 3, PAGE_MIDI_LEARN = 4, PAGE_COUNT = 5 };
+
+/* MIDI Learn UI target list: 20 CC targets + 12 preset PCs + 12 direct presets + 4 trailing rows */
+static constexpr uint32_t kLearnRowTargetEnd = WS_LEARN_CC_TARGETS; /* 20 */
+static constexpr uint32_t kLearnRowPcEnd     = WS_LEARN_CC_TARGETS + WIDESKY_PRESET_COUNT; /* 32 */
+static constexpr uint32_t kLearnRowDirectEnd = kLearnRowPcEnd + WS_LEARN_DIRECT_MAX; /* 44 */
+static constexpr uint32_t kLearnRowType      = kLearnRowDirectEnd + 0u; /* 44 */
+static constexpr uint32_t kLearnRowDirSlot   = kLearnRowDirectEnd + 1u; /* 45 */
+static constexpr uint32_t kLearnRowClearOne  = kLearnRowDirectEnd + 2u; /* 46 */
+static constexpr uint32_t kLearnRowResetAll  = kLearnRowDirectEnd + 3u; /* 47 */
+static constexpr uint32_t kLearnRowCount     = kLearnRowDirectEnd + 4u; /* 48 */
+
+static const char *const kLearnTargetNames[WS_LEARN_CC_TARGETS] = {
+    "Reverb ON/OFF", "Freeze", "Infinite", "Limiter ON/OFF",
+    "Machine", "Decay", "Pre-delay", "Mix", "Tone", "Modulation",
+    "Limiter Ceil", "Limiter Knee", "Preset Knob",
+    "Ctrl 1", "Ctrl 2", "Ctrl 3", "Ctrl 4", "Ctrl 5",
+    "Preset Next", "Preset Prev"
+};
 
 /* Preset page SELECTOR double-click window (DESIGN.md §13 item 54) */
 static constexpr uint32_t kSelDoubleClickMs = 350u;
@@ -151,6 +169,13 @@ struct AppState {
     uint32_t      learn_reply_port;
     uint8_t       learn_reply_seq;
     uint8_t       learn_from_editor;
+    uint8_t       learn_ui_open;
+    uint8_t       learn_ui_row;
+    uint8_t       learn_ui_last_kind;
+    uint8_t       learn_ui_last_idx;
+    uint8_t       learn_ui_last_target;
+    uint8_t       learn_ui_last_direct;
+    uint8_t       learn_ui_reset_confirm;
     int16_t       sin_lut[256];
     Particle      particles[kParticleCount];
 };
@@ -1154,7 +1179,204 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
     }
 }
 
-/* ---- MIDI CC / PC Handler (Guard 11 + Blocker 6 Q5/Q9) -------------------- */
+/* ---- MIDI Learn Capture & Learned CC/PC Dispatch (Fixed CC20-32 / PC0-11 removed) ---- */
+void apply_learned_cc_target(AppState *s, uint32_t ti, uint8_t val)
+{
+    const ws_cc_target_map tm = s->store.midi_learn.targets[ti];
+    uint8_t mode = tm.mode;
+    uint32_t m = cur_machine(s);
+
+    if (ws_lt_is_switch(ti)) {
+        if (mode == WS_SW_TOGGLE && val < 64u) return; /* Ignore release in toggle mode */
+        if (ti == WS_LT_LIM_ON) {
+            uint8_t lon = 0u, lc = 95u, lk = 70u;
+            get_live_limiter(s, &lon, &lc, &lk);
+            uint8_t next_on = (mode == WS_SW_TOGGLE) ? (uint8_t)(lon ? 0u : 1u) : (uint8_t)(val >= 64u ? 1u : 0u);
+            set_live_limiter(s, next_on, lc, lk);
+            push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
+            mark_store_dirty(s);
+            return;
+        }
+        uint32_t st = cur_packed_state(s);
+        if (ti == WS_LT_REVERB) {
+            uint32_t want_on = (mode == WS_SW_TOGGLE) ? ((st & WS_STATE_REVERB_ON) ? 0u : 1u) : (val >= 64u ? 1u : 0u);
+            st = want_on ? (st | WS_STATE_REVERB_ON) : 0u; /* Item 9: Reverb OFF clears Freeze & Infinite */
+        } else if (ti == WS_LT_FREEZE) {
+            if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); return; }
+            if (mode == WS_SW_TOGGLE) st = ws_toggle_freeze(st);
+            else st = (val >= 64u) ? ((st & ~WS_STATE_INFINITE) | WS_STATE_FREEZE) : (st & ~WS_STATE_FREEZE);
+        } else if (ti == WS_LT_INFINITE) {
+            if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); return; }
+            if (mode == WS_SW_TOGGLE) st = ws_toggle_infinite(st);
+            else st = (val >= 64u) ? ((st & ~WS_STATE_FREEZE) | WS_STATE_INFINITE) : (st & ~WS_STATE_INFINITE);
+        }
+        st = ws_normalize_state(st, nullptr);
+        s->store.live.core[WS_CORE_STATE] = (float)st;
+        push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
+        mark_store_dirty(s);
+        return;
+    }
+
+    if (ws_lt_is_button(ti)) {
+        if (val < 64u || s->renaming) return;
+        int cur = s->store.header.active_preset < 0 ? 0 : s->store.header.active_preset;
+        uint32_t next = (ti == WS_LT_PRESET_NEXT)
+                      ? (uint32_t)((cur + 1) % (int)WIDESKY_PRESET_COUNT)
+                      : (uint32_t)((cur + (int)WIDESKY_PRESET_COUNT - 1) % (int)WIDESKY_PRESET_COUNT);
+        load_preset_slot(s, next);
+        return;
+    }
+
+    /* Knob targets: Absolute, Relative 65-63, or Relative 1-127 */
+    int32_t delta = (mode == WS_KNOB_ABS) ? 0 : ws_cc_relative_delta(mode, val);
+    if (mode != WS_KNOB_ABS && delta == 0) return;
+
+    switch (ti) {
+        case WS_LT_MACHINE: {
+            int nm = (mode == WS_KNOB_ABS)
+                   ? (int)((val * (WIDESKY_MACHINE_COUNT - 1u) + 63u) / 127u)
+                   : ((int)m + delta);
+            if (nm < 0) nm = 0;
+            if (nm >= (int)WIDESKY_MACHINE_COUNT) nm = (int)WIDESKY_MACHINE_COUNT - 1;
+            if ((uint32_t)nm != m) switch_machine_manual(s, (uint32_t)nm);
+            break;
+        }
+        case WS_LT_DECAY: {
+            float d = s->store.live.core[WS_P_DECAY];
+            if (mode == WS_KNOB_ABS) {
+                d = ws_cc_to_decay_ms(m, val, resona_log2f, resona_exp2f);
+            } else {
+                float lo = kWsMachines[m].decay_min_ms;
+                float hi = kWsMachines[m].decay_max_ms;
+                float llo = resona_log2f(lo), lhi = resona_log2f(hi);
+                float t = (lhi > llo) ? (resona_log2f(ws_clampf(d, lo, hi)) - llo) / (lhi - llo) : 0.0f;
+                t = ws_clampf(t + (float)delta / 64.0f, 0.0f, 1.0f);
+                d = ws_clampf(resona_exp2f(llo + t * (lhi - llo)), lo, hi);
+            }
+            s->store.live.core[WS_P_DECAY] = d;
+            push_param(s, WS_P_DECAY, d);
+            mark_store_dirty(s);
+            break;
+        }
+        case WS_LT_PREDELAY: {
+            float pd = s->store.live.core[WS_P_PREDELAY];
+            if (mode == WS_KNOB_ABS) {
+                pd = ws_cc_to_predelay_ms(val);
+            } else {
+                float t = resona_sqrtf(ws_clampf(pd, 0.0f, WS_PREDELAY_MAX_MS) / WS_PREDELAY_MAX_MS);
+                t = ws_clampf(t + (float)delta / 64.0f, 0.0f, 1.0f);
+                pd = WS_PREDELAY_MAX_MS * t * t;
+            }
+            s->store.live.core[WS_P_PREDELAY] = pd;
+            push_param(s, WS_P_PREDELAY, pd);
+            mark_store_dirty(s);
+            break;
+        }
+        case WS_LT_MIX:
+        case WS_LT_TONE:
+        case WS_LT_MOD: {
+            uint32_t pi = (ti == WS_LT_MIX) ? WS_P_MIX : (ti == WS_LT_TONE ? WS_P_TONE : WS_P_MOD);
+            if (pi == WS_P_MOD && kWsMachines[m].mod_fixed) break;
+            float v = (mode == WS_KNOB_ABS)
+                    ? ((float)val * (100.0f / 127.0f))
+                    : ws_clampf(s->store.live.core[pi] + (float)delta, 0.0f, 100.0f);
+            s->store.live.core[pi] = v;
+            push_param(s, pi, v);
+            mark_store_dirty(s);
+            break;
+        }
+        case WS_LT_LIM_CEIL: {
+            uint8_t lon = 0u, lc = 95u, lk = 70u;
+            get_live_limiter(s, &lon, &lc, &lk);
+            int nc = (mode == WS_KNOB_ABS)
+                   ? (int)(WS_LIM_CEIL_MIN + (val * (WS_LIM_CEIL_MAX - WS_LIM_CEIL_MIN) + 63u) / 127u)
+                   : ((int)lc + delta);
+            if (nc < (int)WS_LIM_CEIL_MIN) nc = (int)WS_LIM_CEIL_MIN;
+            if (nc > (int)WS_LIM_CEIL_MAX) nc = (int)WS_LIM_CEIL_MAX;
+            set_live_limiter(s, lon, (uint8_t)nc, lk);
+            push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
+            mark_store_dirty(s);
+            break;
+        }
+        case WS_LT_LIM_KNEE: {
+            uint8_t lon = 0u, lc = 95u, lk = 70u;
+            get_live_limiter(s, &lon, &lc, &lk);
+            int nk = (mode == WS_KNOB_ABS)
+                   ? (int)((val * WS_LIM_KNEE_MAX + 63u) / 127u)
+                   : ((int)lk + delta);
+            if (nk < 0) nk = 0;
+            if (nk > (int)WS_LIM_KNEE_MAX) nk = (int)WS_LIM_KNEE_MAX;
+            set_live_limiter(s, lon, lc, (uint8_t)nk);
+            push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
+            mark_store_dirty(s);
+            break;
+        }
+        case WS_LT_PRESET_KNOB: {
+            if (s->renaming) break;
+            uint32_t next = 0u;
+            if (mode == WS_KNOB_ABS) {
+                next = (val * (WIDESKY_PRESET_COUNT - 1u) + 63u) / 127u;
+            } else {
+                int cur = s->store.header.active_preset < 0 ? 0 : s->store.header.active_preset;
+                int wrapped = (cur + delta) % (int)WIDESKY_PRESET_COUNT;
+                if (wrapped < 0) wrapped += (int)WIDESKY_PRESET_COUNT;
+                next = (uint32_t)wrapped;
+            }
+            if ((int32_t)next != s->store.header.active_preset) load_preset_slot(s, next);
+            break;
+        }
+        case WS_LT_CTRL1: case WS_LT_CTRL2: case WS_LT_CTRL3:
+        case WS_LT_CTRL4: case WS_LT_CTRL5: {
+            uint32_t c = ti - WS_LT_CTRL1;
+            const ws_ctrl_spec *cs = &kWsMachines[m].ctrls[c];
+            float cur = s->store.live.ctrls[m * 5u + c];
+            float v = cur;
+            if (m == WS_M_SHIMMER && c == 0u) {
+                int idx = (mode == WS_KNOB_ABS)
+                        ? (int)((val * 8u + 63u) / 127u)
+                        : (ws_shimmer_index(cur) + delta);
+                if (idx < 0) idx = 0;
+                if (idx > 8) idx = 8;
+                v = (float)kWsShimmerSemitones[idx];
+            } else if (cs->is_choice) {
+                if (mode == WS_KNOB_ABS) {
+                    v = ws_clamp_ctrl(m, c, cs->min_val + ((float)val / 127.0f) * (cs->max_val - cs->min_val), nullptr);
+                } else {
+                    v = ws_clamp_ctrl(m, c, cur + (float)delta, nullptr);
+                }
+            } else {
+                if (mode == WS_KNOB_ABS) {
+                    v = ws_clamp_ctrl(m, c, cs->min_val + ((float)val / 127.0f) * (cs->max_val - cs->min_val), nullptr);
+                } else {
+                    float step = (cs->max_val - cs->min_val) * 0.01f;
+                    v = ws_clamp_ctrl(m, c, cur + (float)delta * step, nullptr);
+                }
+            }
+            s->store.live.ctrls[m * 5u + c] = v;
+            push_param(s, WS_P_CTRL1 + c, v);
+            mark_store_dirty(s);
+            break;
+        }
+        default: break;
+    }
+}
+
+void cancel_learn(AppState *s, int notify_editor)
+{
+    if (!s->learn_active) return;
+    uint8_t k = s->learn_kind, ix = s->learn_idx, sl = s->learn_slot;
+    uint32_t rport = s->learn_reply_port;
+    uint8_t rseq = s->learn_reply_seq;
+    uint8_t from_ed = s->learn_from_editor;
+    s->learn_active = 0u;
+    s->learn_from_editor = 0u;
+    if (notify_editor && from_ed) {
+        tx_learn_event(s, rport, rseq, WS_LE_CANCELLED, k, ix, sl, 0u, WS_LEARN_NONE);
+    }
+    set_status(s, "LEARN CANCELLED");
+    s->dirty = 1;
+}
+
 void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
 {
     if (!data || len == 0u) return;
@@ -1170,115 +1392,89 @@ void handle_midi(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
     if (P->setting_get(RESONA_SETTING_MIDI_CHANNEL, &cfg) == RESONA_OK) s->midi_channel = cfg;
     if (s->midi_channel != 0 && ch1 != (uint8_t)s->midi_channel) return; /* Ignore other channels */
 
-    if (status == 0xC0u && len >= 2u) { /* Program Change */
+    /* Direct MIDI Learn capture (unbounded wait; swallows captured message) */
+    if (s->learn_active) {
+        int captured = 0;
+        uint8_t cap_is_pc = 0u, cap_num = WS_LEARN_NONE;
+        if (status == 0xB0u && len >= 3u) {
+            uint8_t cc = data[1] & 0x7Fu;
+            if (s->learn_kind == WS_LK_CC_TARGET && s->learn_idx < WS_LEARN_CC_TARGETS) {
+                s->store.midi_learn.targets[s->learn_idx].cc = cc;
+                captured = 1; cap_is_pc = 0u; cap_num = cc;
+            } else if (s->learn_kind == WS_LK_DIRECT && s->learn_idx < WS_LEARN_DIRECT_MAX && s->learn_slot < WIDESKY_PRESET_COUNT) {
+                s->store.midi_learn.direct[s->learn_idx] = ws_direct_pack(s->learn_slot, 0, cc);
+                captured = 1; cap_is_pc = 0u; cap_num = cc;
+            }
+        } else if (status == 0xC0u && len >= 2u) {
+            uint8_t pc = data[1] & 0x7Fu;
+            if (s->learn_kind == WS_LK_PRESET_PC && s->learn_idx < WIDESKY_PRESET_COUNT) {
+                s->store.midi_learn.preset_pc[s->learn_idx] = pc;
+                captured = 1; cap_is_pc = 1u; cap_num = pc;
+            } else if (s->learn_kind == WS_LK_DIRECT && s->learn_idx < WS_LEARN_DIRECT_MAX && s->learn_slot < WIDESKY_PRESET_COUNT) {
+                s->store.midi_learn.direct[s->learn_idx] = ws_direct_pack(s->learn_slot, 1, pc);
+                captured = 1; cap_is_pc = 1u; cap_num = pc;
+            }
+        }
+        if (captured) {
+            uint8_t k = s->learn_kind, ix = s->learn_idx, sl = s->learn_slot;
+            uint32_t rport = s->learn_reply_port;
+            uint8_t rseq = s->learn_reply_seq;
+            uint8_t from_ed = s->learn_from_editor;
+            s->learn_active = 0u;
+            s->learn_from_editor = 0u;
+            store_save(s);
+            if (from_ed) {
+                tx_learn_data(s, rport, rseq);
+                tx_learn_event(s, rport, rseq, WS_LE_CAPTURED, k, ix, sl, cap_is_pc, cap_num);
+            }
+            set_status(s, cap_is_pc ? "LEARNED PC" : "LEARNED CC");
+            s->dirty = 1;
+        }
+        return;
+    }
+
+    if (status == 0xC0u && len >= 2u) { /* Learned Program Change */
         if (s->renaming) {
             set_status(s, "PC IGNORED IN RENAME"); /* Guard 11 */
             return;
         }
         uint8_t pc = data[1] & 0x7Fu;
-        if (pc >= WIDESKY_PRESET_COUNT) {
-            set_status(s, "PC 12-127 IGNORED"); /* Detail 1 */
-            return;
+        for (uint32_t slot = 0; slot < WIDESKY_PRESET_COUNT; ++slot) {
+            if (s->store.midi_learn.preset_pc[slot] == pc) {
+                load_preset_slot(s, slot);
+                return;
+            }
         }
-        load_preset_slot(s, pc);
+        for (uint32_t di = 0; di < WS_LEARN_DIRECT_MAX; ++di) {
+            ws_direct_preset_map d = s->store.midi_learn.direct[di];
+            if (ws_direct_is_mapped(d) && ws_direct_is_pc(d) && d.num == pc) {
+                load_preset_slot(s, ws_direct_slot(d));
+                return;
+            }
+        }
         return;
     }
 
-    if (status == 0xB0u && len >= 3u) { /* Control Change */
+    if (status == 0xB0u && len >= 3u) { /* Learned Control Change (duplicate-shared CCs all fire) */
         uint8_t cc = data[1] & 0x7Fu;
         uint8_t val = data[2] & 0x7Fu;
-        uint32_t m = cur_machine(s);
-
-        switch (cc) {
-            case WS_CC_MACHINE: {
-                uint32_t nm = (val >= WIDESKY_MACHINE_COUNT) ? (WIDESKY_MACHINE_COUNT - 1u) : val;
-                switch_machine_manual(s, nm);
-                break;
+        int matched = 0;
+        for (uint32_t ti = 0; ti < WS_LEARN_CC_TARGETS; ++ti) {
+            if (s->store.midi_learn.targets[ti].cc == cc) {
+                apply_learned_cc_target(s, ti, val);
+                matched = 1;
             }
-            case WS_CC_DECAY: {
-                float d = ws_cc_to_decay_ms(m, val, resona_log2f, resona_exp2f);
-                s->store.live.core[WS_P_DECAY] = d;
-                push_param(s, WS_P_DECAY, d);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_PREDELAY: {
-                float pd = ws_cc_to_predelay_ms(val);
-                s->store.live.core[WS_P_PREDELAY] = pd;
-                push_param(s, WS_P_PREDELAY, pd);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_MIX: {
-                float v = (float)val * (100.0f / 127.0f);
-                s->store.live.core[WS_P_MIX] = v;
-                push_param(s, WS_P_MIX, v);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_TONE: {
-                float v = (float)val * (100.0f / 127.0f);
-                s->store.live.core[WS_P_TONE] = v;
-                push_param(s, WS_P_TONE, v);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_MOD: {
-                float v = (float)val * (100.0f / 127.0f);
-                s->store.live.core[WS_P_MOD] = v;
-                push_param(s, WS_P_MOD, v);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_CTRL1: case WS_CC_CTRL2: case WS_CC_CTRL3:
-            case WS_CC_CTRL4: case WS_CC_CTRL5: {
-                uint32_t c = cc - WS_CC_CTRL1;
-                const ws_ctrl_spec *cs = &kWsMachines[m].ctrls[c];
-                float v = 0.0f;
-                if (m == WS_M_SHIMMER && c == 0u) {
-                    int idx = (val * 8u + 63u) / 127u;
-                    v = (float)kWsShimmerSemitones[idx];
-                } else {
-                    v = cs->min_val + ((float)val / 127.0f) * (cs->max_val - cs->min_val);
-                    v = ws_clamp_ctrl(m, c, v, nullptr);
-                }
-                s->store.live.ctrls[m * 5u + c] = v;
-                push_param(s, WS_P_CTRL1 + c, v);
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_FREEZE: {
-                uint32_t st = cur_packed_state(s);
-                if (val >= 64u) {
-                    if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); break; }
-                    st = (st & ~WS_STATE_INFINITE) | WS_STATE_FREEZE;
-                } else {
-                    st &= ~WS_STATE_FREEZE;
-                }
-                st = ws_normalize_state(st, nullptr);
-                s->store.live.core[WS_CORE_STATE] = (float)st;
-                push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                mark_store_dirty(s);
-                break;
-            }
-            case WS_CC_INFINITE: {
-                uint32_t st = cur_packed_state(s);
-                if (val >= 64u) {
-                    if ((st & WS_STATE_REVERB_ON) == 0u) { set_status(s, "REVERB OFF"); break; }
-                    st = (st & ~WS_STATE_FREEZE) | WS_STATE_INFINITE;
-                } else {
-                    st &= ~WS_STATE_INFINITE;
-                }
-                st = ws_normalize_state(st, nullptr);
-                s->store.live.core[WS_CORE_STATE] = (float)st;
-                push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
-                mark_store_dirty(s);
-                break;
-            }
-            default:
-                return; /* Unknown CC ignored */
         }
-        s->dirty = 1;
+        if (val >= 64u && !s->renaming) {
+            for (uint32_t di = 0; di < WS_LEARN_DIRECT_MAX; ++di) {
+                ws_direct_preset_map d = s->store.midi_learn.direct[di];
+                if (ws_direct_is_mapped(d) && !ws_direct_is_pc(d) && d.num == cc) {
+                    load_preset_slot(s, ws_direct_slot(d));
+                    matched = 1;
+                }
+            }
+        }
+        if (matched) s->dirty = 1;
     }
 }
 
@@ -1345,9 +1541,10 @@ void draw_footer(AppState *s, resona_ui *ui)
     } else if (!s->fx_enabled) {
         ui->text(ui->ctx, 6, 158, 1, kColWarn, "EFFECT DISABLED");
     } else {
-        const char *tabs[PAGE_COUNT] = {"CORE", "CTRLS", "PRESETS", "INFO"};
+        const char *tabs[PAGE_COUNT] = {"CORE", "CTRLS", "PRST", "INFO", "MIDI"};
+        static const int tab_x[PAGE_COUNT] = {6, 52, 104, 152, 200};
         for (uint32_t i = 0; i < PAGE_COUNT; ++i) {
-            ui->text(ui->ctx, 8 + (int)i * 68, 158, 1, i == s->page ? kColAccent : kColMuted, tabs[i]);
+            ui->text(ui->ctx, tab_x[i], 158, 1, i == s->page ? kColAccent : kColMuted, tabs[i]);
         }
         if (s->push_fail_count > 0u) {
             ui->text(ui->ctx, 282, 158, 1, kColWarn, "PERR");
@@ -1434,7 +1631,7 @@ void draw_screen(AppState *s)
             }
         }
         ui->text(ui->ctx, 8, 142, 1, kColMuted, "SEL 1x:NEXT  2x:LOAD  CUS:SAVE+RENAME");
-    } else {
+    } else if (s->page == PAGE_INFO) {
         uint16_t mod_col = kColWarn;
         if (!s->module_ok) {
             P->format(line, sizeof(line), "Module: NOT IN SLOT");
@@ -1469,6 +1666,88 @@ void draw_screen(AppState *s)
         P->format(line, sizeof(line), "Audio: %u Hz  Buf: %u frm  TXerr:%u",
                   (unsigned)s->sample_rate, (unsigned)s->block_frames, (unsigned)s->midi_send_err);
         ui->text(ui->ctx, 10, 122, 1, s->midi_send_err ? kColWarn : kColMuted, line);
+    } else if (s->page == PAGE_MIDI_LEARN) {
+        if (!s->learn_ui_open && !s->learn_active) {
+            uint32_t mapped_cc = 0u, mapped_pc = 0u, mapped_dir = 0u;
+            for (uint32_t i = 0; i < WS_LEARN_CC_TARGETS; ++i) if (s->store.midi_learn.targets[i].cc <= 127u) mapped_cc++;
+            for (uint32_t i = 0; i < WIDESKY_PRESET_COUNT; ++i) if (s->store.midi_learn.preset_pc[i] <= 127u) mapped_pc++;
+            for (uint32_t i = 0; i < WS_LEARN_DIRECT_MAX; ++i) if (ws_direct_is_mapped(s->store.midi_learn.direct[i])) mapped_dir++;
+            ui->text(ui->ctx, 10, 32, 1, kColAccent, "MIDI LEARN");
+            P->format(line, sizeof(line), "CC:%u/%u  PC:%u/12  DIR:%u/12",
+                      (unsigned)mapped_cc, (unsigned)WS_LEARN_CC_TARGETS, (unsigned)mapped_pc, (unsigned)mapped_dir);
+            ui->text(ui->ctx, 10, 56, 1, kColText, line);
+            if (s->midi_channel == 0) P->format(line, sizeof(line), "Channel: All");
+            else P->format(line, sizeof(line), "Channel: %d", (int)s->midi_channel);
+            ui->text(ui->ctx, 10, 78, 1, kColMuted, line);
+            ui->text(ui->ctx, 10, 110, 1, kColSel, "CUS:OPEN  SEL:EXIT");
+        } else {
+            uint32_t start = (s->learn_ui_row >= 6u) ? (uint32_t)(s->learn_ui_row - 5u) : 0u;
+            if (start + 6u > kLearnRowCount) start = kLearnRowCount - 6u;
+            if (s->learn_active) {
+                ui->rect(ui->ctx, 6, 26, 308, 16, kColCard);
+                ui->text(ui->ctx, 12, 30, 1, kColSel, "WAITING MIDI... (CUS/LONG:CANCEL)");
+            }
+            for (uint32_t i = 0; i < 6u; ++i) {
+                uint32_t r = start + i;
+                int y = (s->learn_active ? 46 : 28) + (int)i * 19;
+                if (y > 138) break;
+                int sel = (r == s->learn_ui_row);
+                if (sel) ui->rect(ui->ctx, 6, y - 2, 308, 16, kColCard);
+                uint16_t lc = sel ? kColSel : kColText;
+                if (r < kLearnRowTargetEnd) {
+                    ws_cc_target_map tm = s->store.midi_learn.targets[r];
+                    ui->text(ui->ctx, 10, y, 1, lc, kLearnTargetNames[r]);
+                    const char *md = ws_lt_is_switch(r) ? (tm.mode ? "TOG" : "FOL")
+                                   : ws_lt_is_knob(r) ? (tm.mode == 1u ? "R65" : (tm.mode == 2u ? "R1" : "ABS"))
+                                   : "BTN";
+                    if (tm.cc <= 127u) P->format(val, sizeof(val), "CC%u %s", (unsigned)tm.cc, md);
+                    else P->format(val, sizeof(val), "--- %s", md);
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColAccent : kColMuted, val);
+                } else if (r < kLearnRowPcEnd) {
+                    uint32_t ps = r - kLearnRowTargetEnd;
+                    P->format(line, sizeof(line), "Preset %02u PC", (unsigned)(ps + 1u));
+                    ui->text(ui->ctx, 10, y, 1, lc, line);
+                    uint8_t pc = s->store.midi_learn.preset_pc[ps];
+                    if (pc <= 127u) P->format(val, sizeof(val), "PC%u", (unsigned)pc);
+                    else P->format(val, sizeof(val), "---");
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColAccent : kColMuted, val);
+                } else if (r < kLearnRowDirectEnd) {
+                    uint32_t di = r - kLearnRowPcEnd;
+                    ws_direct_preset_map d = s->store.midi_learn.direct[di];
+                    uint8_t ds = ws_direct_is_used(d) ? ws_direct_slot(d) : (uint8_t)di;
+                    P->format(line, sizeof(line), "Direct %02u -> P%02u", (unsigned)(di + 1u), (unsigned)(ds + 1u));
+                    ui->text(ui->ctx, 10, y, 1, lc, line);
+                    if (ws_direct_is_mapped(d)) P->format(val, sizeof(val), "%s%u", ws_direct_is_pc(d) ? "PC" : "CC", (unsigned)d.num);
+                    else P->format(val, sizeof(val), "---");
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColAccent : kColMuted, val);
+                } else if (r == kLearnRowType) {
+                    uint32_t lt = s->learn_ui_last_target < WS_LEARN_CC_TARGETS ? s->learn_ui_last_target : 0u;
+                    uint8_t md = s->store.midi_learn.targets[lt].mode;
+                    P->format(line, sizeof(line), "Type: %s", kLearnTargetNames[lt]);
+                    ui->text(ui->ctx, 10, y, 1, lc, line);
+                    const char *mtxt = ws_lt_is_switch(lt) ? (md ? "Toggle" : "Follow")
+                                     : ws_lt_is_knob(lt) ? (md == 1u ? "Rel 65-63" : (md == 2u ? "Rel 1-127" : "Absolute"))
+                                     : "Button";
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColAccent : kColMuted, mtxt);
+                } else if (r == kLearnRowDirSlot) {
+                    uint32_t di = s->learn_ui_last_direct < WS_LEARN_DIRECT_MAX ? s->learn_ui_last_direct : 0u;
+                    ws_direct_preset_map d = s->store.midi_learn.direct[di];
+                    uint8_t ds = ws_direct_is_used(d) ? ws_direct_slot(d) : (uint8_t)di;
+                    P->format(line, sizeof(line), "Direct %02u Preset", (unsigned)(di + 1u));
+                    ui->text(ui->ctx, 10, y, 1, lc, line);
+                    P->format(val, sizeof(val), "P%02u", (unsigned)(ds + 1u));
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColAccent : kColMuted, val);
+                } else if (r == kLearnRowClearOne) {
+                    ui->text(ui->ctx, 10, y, 1, lc, "Clear Selected");
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColWarn : kColMuted, "CUS");
+                } else if (r == kLearnRowResetAll) {
+                    ui->text(ui->ctx, 10, y, 1, sel ? kColWarn : lc,
+                             s->learn_ui_reset_confirm ? "CONFIRM RESET ALL" : "Reset All MIDI");
+                    ui->text(ui->ctx, 210, y, 1, sel ? kColWarn : kColMuted,
+                             s->learn_ui_reset_confirm ? "CUS!" : "CUS");
+                }
+            }
+        }
     }
 
     draw_footer(s, ui);
@@ -1479,9 +1758,20 @@ void draw_screen(AppState *s)
 /* ---- Encoder Events ------------------------------------------------------- */
 void handle_input(AppState *s, const resona_event *ev)
 {
-    /* Long-presses: mutually exclusive Freeze / Infinite (NO long-press reset!) */
+    /* Long-presses: swallowed in MIDI Learn mode/wait (NEVER triggers Freeze/Infinite!) */
     if (ev->kind == RESONA_EVENT_LONG) {
         cancel_sel_click(s);
+        if (s->learn_active) {
+            cancel_learn(s, 1);
+            return;
+        }
+        if (s->page == PAGE_MIDI_LEARN && s->learn_ui_open) {
+            s->learn_ui_open = 0u;
+            s->learn_ui_reset_confirm = 0u;
+            set_status(s, "MIDI LEARN CLOSED");
+            s->dirty = 1;
+            return;
+        }
         uint32_t st = cur_packed_state(s);
         if ((st & WS_STATE_REVERB_ON) == 0u) {
             set_status(s, "REVERB OFF");
@@ -1529,6 +1819,14 @@ void handle_input(AppState *s, const resona_event *ev)
 
     /* Preset page: SELECTOR double-click loads & stays; single-click waits ~350 ms then advances. */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_SELECTOR) {
+        if (s->page == PAGE_MIDI_LEARN) {
+            /* SELECTOR always stays global nav & exit route */
+            if (s->learn_active && !s->learn_from_editor) cancel_learn(s, 0);
+            s->learn_ui_open = 0u;
+            s->learn_ui_reset_confirm = 0u;
+            advance_page(s);
+            return;
+        }
         if (s->page == PAGE_PRESETS) {
             uint32_t age = s->frame_count - s->sel_click_frame;
             if (s->sel_click_pending && age >= 4u && age <= 11u) {
@@ -1548,6 +1846,78 @@ void handle_input(AppState *s, const resona_event *ev)
     /* CUSTOMIZE click */
     if (ev->kind == RESONA_EVENT_CLICK && ev->input == RESONA_INPUT_CUSTOMIZE) {
         cancel_sel_click(s);
+        if (s->page == PAGE_MIDI_LEARN) {
+            if (!s->learn_ui_open) {
+                s->learn_ui_open = 1u;
+                s->learn_ui_reset_confirm = 0u;
+            } else if (s->learn_active) {
+                cancel_learn(s, 1);
+            } else {
+                uint32_t r = s->learn_ui_row;
+                if (r < kLearnRowTargetEnd) {
+                    s->learn_active = 1u;
+                    s->learn_kind = WS_LK_CC_TARGET;
+                    s->learn_idx = (uint8_t)r;
+                    s->learn_slot = WS_LEARN_NONE;
+                    s->learn_from_editor = 0u;
+                    set_status(s, "MOVE MIDI CONTROL...");
+                } else if (r < kLearnRowPcEnd) {
+                    s->learn_active = 1u;
+                    s->learn_kind = WS_LK_PRESET_PC;
+                    s->learn_idx = (uint8_t)(r - kLearnRowTargetEnd);
+                    s->learn_slot = WS_LEARN_NONE;
+                    s->learn_from_editor = 0u;
+                    set_status(s, "SEND PROGRAM CHANGE...");
+                } else if (r < kLearnRowDirectEnd) {
+                    uint32_t di = r - kLearnRowPcEnd;
+                    ws_direct_preset_map d = s->store.midi_learn.direct[di];
+                    uint8_t ds = ws_direct_is_used(d) ? ws_direct_slot(d) : (uint8_t)di;
+                    s->learn_active = 1u;
+                    s->learn_kind = WS_LK_DIRECT;
+                    s->learn_idx = (uint8_t)di;
+                    s->learn_slot = ds;
+                    s->learn_from_editor = 0u;
+                    set_status(s, "SEND CC OR PC...");
+                } else if (r == kLearnRowType) {
+                    uint32_t lt = s->learn_ui_last_target < WS_LEARN_CC_TARGETS ? s->learn_ui_last_target : 0u;
+                    if (ws_lt_is_switch(lt)) {
+                        s->store.midi_learn.targets[lt].mode = (uint8_t)(s->store.midi_learn.targets[lt].mode ? WS_SW_FOLLOW : WS_SW_TOGGLE);
+                        store_save(s);
+                    } else if (ws_lt_is_knob(lt)) {
+                        s->store.midi_learn.targets[lt].mode = (uint8_t)((s->store.midi_learn.targets[lt].mode + 1u) % 3u);
+                        store_save(s);
+                    }
+                } else if (r == kLearnRowDirSlot) {
+                    uint32_t di = s->learn_ui_last_direct < WS_LEARN_DIRECT_MAX ? s->learn_ui_last_direct : 0u;
+                    ws_direct_preset_map &d = s->store.midi_learn.direct[di];
+                    uint8_t ds = ws_direct_is_used(d) ? ws_direct_slot(d) : (uint8_t)di;
+                    ds = (uint8_t)((ds + 1u) % WIDESKY_PRESET_COUNT);
+                    if (ws_direct_is_mapped(d)) {
+                        d = ws_direct_pack(ds, ws_direct_is_pc(d), d.num);
+                    } else {
+                        d.slot_flags = ds;
+                        d.num = WS_LEARN_NONE;
+                    }
+                    store_save(s);
+                } else if (r == kLearnRowClearOne) {
+                    clear_learn_entry(s, s->learn_ui_last_kind, s->learn_ui_last_idx);
+                    store_save(s);
+                    set_status(s, "CLEARED MAPPING");
+                } else if (r == kLearnRowResetAll) {
+                    if (!s->learn_ui_reset_confirm) {
+                        s->learn_ui_reset_confirm = 1u;
+                        set_status(s, "PRESS CUS AGAIN TO RESET");
+                    } else {
+                        s->learn_ui_reset_confirm = 0u;
+                        ws_midi_learn_init_defaults(&s->store.midi_learn);
+                        store_save(s);
+                        set_status(s, "ALL MIDI LEARN RESET");
+                    }
+                }
+            }
+            s->dirty = 1;
+            return;
+        }
         if (s->page == PAGE_PRESETS) {
             /* Direct overwrite (Guard 7 rejected!) then open rename editor */
             uint32_t slot = s->preset_cursor;
@@ -1592,9 +1962,16 @@ void handle_input(AppState *s, const resona_event *ev)
         }
         if (ev->input == RESONA_INPUT_SELECTOR) {
             if (s->page == PAGE_INFO) {
-                s->page = (ev->value > 0) ? PAGE_CORE : PAGE_PRESETS;
+                s->page = (ev->value > 0) ? PAGE_MIDI_LEARN : PAGE_PRESETS;
                 s->cursor = 0u;
                 if (s->page == PAGE_PRESETS) s->preset_cursor = WIDESKY_PRESET_COUNT - 1u;
+            } else if (s->page == PAGE_MIDI_LEARN) {
+                /* SELECTOR never swallowed by MIDI Learn: always navigates & exits */
+                if (s->learn_active && !s->learn_from_editor) cancel_learn(s, 0);
+                s->learn_ui_open = 0u;
+                s->learn_ui_reset_confirm = 0u;
+                s->page = (ev->value > 0) ? PAGE_CORE : PAGE_INFO;
+                s->cursor = 0u;
             } else {
                 int maxc = (s->page == PAGE_CORE) ? 7 : (int)WIDESKY_CTRL_PER_MACHINE;
                 int nc = (int)s->cursor + ev->value;
@@ -1611,6 +1988,27 @@ void handle_input(AppState *s, const resona_event *ev)
                 } else {
                     s->cursor = (uint32_t)nc;
                 }
+            }
+            s->dirty = 1;
+            return;
+        }
+        if (s->page == PAGE_MIDI_LEARN) {
+            s->learn_ui_open = 1u;
+            s->learn_ui_reset_confirm = 0u;
+            int nr = ((int)s->learn_ui_row + ev->value) % (int)kLearnRowCount;
+            if (nr < 0) nr += (int)kLearnRowCount;
+            s->learn_ui_row = (uint8_t)nr;
+            if ((uint32_t)nr < kLearnRowTargetEnd) {
+                s->learn_ui_last_kind = WS_LK_CC_TARGET;
+                s->learn_ui_last_idx = (uint8_t)nr;
+                s->learn_ui_last_target = (uint8_t)nr;
+            } else if ((uint32_t)nr < kLearnRowPcEnd) {
+                s->learn_ui_last_kind = WS_LK_PRESET_PC;
+                s->learn_ui_last_idx = (uint8_t)((uint32_t)nr - kLearnRowTargetEnd);
+            } else if ((uint32_t)nr < kLearnRowDirectEnd) {
+                s->learn_ui_last_kind = WS_LK_DIRECT;
+                s->learn_ui_last_idx = (uint8_t)((uint32_t)nr - kLearnRowPcEnd);
+                s->learn_ui_last_direct = s->learn_ui_last_idx;
             }
             s->dirty = 1;
             return;
@@ -1829,6 +2227,13 @@ int app_init(void *state, const resona_platform *platform)
     s->learn_reply_port = 0u;
     s->learn_reply_seq = 0u;
     s->learn_from_editor = 0u;
+    s->learn_ui_open = 0u;
+    s->learn_ui_row = 0u;
+    s->learn_ui_last_kind = WS_LK_CC_TARGET;
+    s->learn_ui_last_idx = 0u;
+    s->learn_ui_last_target = 0u;
+    s->learn_ui_last_direct = 0u;
+    s->learn_ui_reset_confirm = 0u;
     if (P->device_info) {
         resona_device_info di{};
         P->device_info(&di);
@@ -1987,7 +2392,7 @@ void app_frame(void *state, uint32_t ms)
     if (s->status_timer > 0u) {
         if (--s->status_timer == 0u) s->dirty = 1;
     }
-    if (!s->renaming) {
+    if (!s->renaming && !s->learn_active) {
         if (!s->viz_active) {
             s->idle_ms += dt;
             if (s->idle_ms >= kIdleVizMs) {

@@ -475,6 +475,136 @@ static void run_tests()
         }
     }
     check(reset_all_ok, "RESET_LEARN clears entire table");
+
+    /* 8. Part B-2: Fixed CC20-32 / PC 0-11 removed; learned CC/PC capture, shared CCs, modes, PAGE_MIDI_LEARN */
+    auto send_cc = [&](uint8_t ch0, uint8_t cc, uint8_t val) {
+        uint8_t msg[3] = { (uint8_t)(0xB0u | (ch0 & 0x0Fu)), (uint8_t)(cc & 0x7Fu), (uint8_t)(val & 0x7Fu) };
+        resona_app_event ev{};
+        ev.kind = RESONA_APP_EV_MIDI;
+        ev.u.midi.port = RESONA_MIDI_USB;
+        ev.u.midi.data = msg;
+        ev.u.midi.len = 3u;
+        app->event(state_buf.data(), &ev);
+    };
+    auto send_pc = [&](uint8_t ch0, uint8_t pc) {
+        uint8_t msg[2] = { (uint8_t)(0xC0u | (ch0 & 0x0Fu)), (uint8_t)(pc & 0x7Fu) };
+        resona_app_event ev{};
+        ev.kind = RESONA_APP_EV_MIDI;
+        ev.u.midi.port = RESONA_MIDI_USB;
+        ev.u.midi.data = msg;
+        ev.u.midi.len = 2u;
+        app->event(state_buf.data(), &ev);
+    };
+
+    reset_env(state_buf, plat, app);
+    /* Fixed CC23 (old Mix) and PC 5 (old preset 6) must be ignored when unmapped */
+    float mix_init = g_mod_params[WS_P_MIX];
+    send_cc(0u, 23u, 127u);
+    send_pc(0u, 5u);
+    check(g_mod_params[WS_P_MIX] == mix_init, "Removed fixed CC23 ignored when unmapped");
+    check(query_active_preset(app, state_buf.data(), 70u) == 0, "Removed fixed PC 5 ignored when unmapped");
+
+    /* Direct MIDI Learn capture triggered via SysEx (unbounded wait) */
+    g_sent.clear();
+    uint8_t sl_mix[3] = { WS_LK_CC_TARGET, WS_LT_MIX, WS_LEARN_NONE };
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_START_LEARN, 71u, sl_mix, 3u);
+    /* Run 200 frames (~6.6s) to verify no timeout cancels learn */
+    for (int f = 0; f < 200; ++f) app->frame(state_buf.data(), 33u);
+    g_sent.clear();
+    send_cc(0u, 44u, 127u); /* Captured CC44 for Mix (swallowed, does not jump Mix to 100%) */
+    check(g_mod_params[WS_P_MIX] == mix_init, "Captured CC message is swallowed during learn");
+    bool got_cap_event = false;
+    for (const auto &m : g_sent) {
+        uint8_t cmd = 0, s = 0, raw[WS_SYSEX_MAX_RAW]; uint32_t rlen = 0;
+        if (parse_sent(m, cmd, s, raw, rlen) && cmd == WS_CMD_LEARN_EVENT && rlen == WS_LEARN_EVENT_RAW) {
+            got_cap_event = (raw[0] == WS_LE_CAPTURED && raw[1] == WS_LK_CC_TARGET && raw[2] == WS_LT_MIX && raw[5] == 44u);
+        }
+    }
+    check(got_cap_event, "Direct MIDI Learn emits LEARN_EVENT(CAPTURED) to editor");
+
+    /* Now CC44 drives Mix */
+    send_cc(0u, 44u, 127u);
+    check(g_mod_params[WS_P_MIX] == 100.0f, "Learned CC44 moves Mix to 100%");
+
+    /* Duplicate-shared CC: map CC44 to Tone as well; both Mix and Tone move together! */
+    ws_midi_learn_table dup{};
+    ws_midi_learn_init_defaults(&dup);
+    dup.targets[WS_LT_MIX]         = { 44u, WS_KNOB_ABS };
+    dup.targets[WS_LT_TONE]        = { 44u, WS_KNOB_ABS };
+    dup.targets[WS_LT_REVERB]      = { 50u, WS_SW_FOLLOW };
+    dup.targets[WS_LT_FREEZE]      = { 51u, WS_SW_TOGGLE };
+    dup.targets[WS_LT_DECAY]       = { 52u, WS_KNOB_REL_65_63 };
+    dup.targets[WS_LT_PREDELAY]    = { 53u, WS_KNOB_REL_1_127 };
+    dup.targets[WS_LT_PRESET_KNOB] = { 54u, WS_KNOB_REL_65_63 };
+    dup.targets[WS_LT_PRESET_NEXT] = { 55u, 0u };
+    dup.targets[WS_LT_PRESET_PREV] = { 56u, 0u };
+    dup.preset_pc[4] = 88u;
+    dup.direct[0] = ws_direct_pack(9u, 0, 57u);   /* CC57 -> Preset 10 (slot 9) */
+    dup.direct[1] = ws_direct_pack(11u, 1, 127u); /* PC127 -> Preset 12 (slot 11) */
+    send_sysex_to_app(app, state_buf.data(), RESONA_MIDI_USB, WS_CMD_SET_LEARN, 72u, (const uint8_t *)&dup, WS_LEARN_TABLE_RAW);
+
+    send_cc(0u, 44u, 0u);
+    check(g_mod_params[WS_P_MIX] == 0.0f && g_mod_params[WS_P_TONE] == 0.0f, "Duplicate-shared CC44 moves Mix and Tone together");
+
+    /* Switch Follow vs Toggle */
+    send_cc(0u, 50u, 0u);   /* Follow -> Reverb OFF */
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 0u, "Follow switch CC<64 turns Reverb OFF");
+    send_cc(0u, 50u, 127u); /* Follow -> Reverb ON */
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 1u, "Follow switch CC>=64 turns Reverb ON");
+    send_cc(0u, 51u, 127u); /* Toggle Freeze ON */
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 3u, "Toggle switch press turns Freeze ON");
+    send_cc(0u, 51u, 0u);   /* Toggle release ignored */
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 3u, "Toggle switch release does not turn Freeze OFF");
+    send_cc(0u, 51u, 127u); /* Second press toggles Freeze OFF */
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 1u, "Second toggle press turns Freeze OFF");
+
+    /* Relative 65-63 (Decay) and Relative 1-127 (Pre-delay) */
+    float d0 = g_mod_params[WS_P_DECAY];
+    send_cc(0u, 52u, 66u); /* +2 */
+    check(g_mod_params[WS_P_DECAY] > d0, "Rel 65-63 +2 increases Decay");
+    float pd0 = g_mod_params[WS_P_PREDELAY];
+    send_cc(0u, 53u, 4u);  /* +4 */
+    check(g_mod_params[WS_P_PREDELAY] > pd0, "Rel 1-127 +4 increases Pre-delay");
+    float pd1 = g_mod_params[WS_P_PREDELAY];
+    send_cc(0u, 53u, 126u); /* -2 */
+    check(g_mod_params[WS_P_PREDELAY] < pd1, "Rel 1-127 -2 decreases Pre-delay");
+
+    /* Preset wrap: Prev from 0 -> 11, Next from 11 -> 0, Preset knob rel wrap, per-preset PC, direct CC & PC */
+    send_cc(0u, 56u, 127u); /* Prev from 0 -> 11 */
+    check(query_active_preset(app, state_buf.data(), 73u) == 11, "Preset Prev wraps 0 -> 11");
+    send_cc(0u, 55u, 127u); /* Next from 11 -> 0 */
+    check(query_active_preset(app, state_buf.data(), 74u) == 0, "Preset Next wraps 11 -> 0");
+    send_cc(0u, 54u, 63u);  /* Rel knob -1 wraps 0 -> 11 */
+    check(query_active_preset(app, state_buf.data(), 75u) == 11, "Preset Knob rel -1 wraps 0 -> 11");
+    send_pc(0u, 88u);       /* Per-preset PC -> slot 4 */
+    check(query_active_preset(app, state_buf.data(), 76u) == 4, "Per-preset PC 88 loads slot 4");
+    send_cc(0u, 57u, 127u); /* Direct CC57 -> slot 9 */
+    check(query_active_preset(app, state_buf.data(), 77u) == 9, "Direct preset CC57 loads slot 9");
+    send_pc(0u, 127u);      /* Direct PC127 -> slot 11 */
+    check(query_active_preset(app, state_buf.data(), 78u) == 11, "Direct preset PC127 loads slot 11");
+
+    /* PAGE_MIDI_LEARN navigation: long-press swallowed (no Freeze/Infinite), SELECTOR exits cleanly */
+    reset_env(state_buf, plat, app);
+    /* Navigate from PAGE_CORE -> PAGE_CTRLS -> PAGE_PRESETS -> (wait single-click) -> PAGE_INFO -> PAGE_MIDI_LEARN */
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_SELECTOR, 1); /* -> PAGE_CTRLS */
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_SELECTOR, 1); /* -> PAGE_PRESETS */
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_SELECTOR, 1); /* pending single click */
+    for (int f = 0; f < 14; ++f) app->frame(state_buf.data(), 33u);                  /* -> PAGE_INFO */
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_SELECTOR, 1); /* -> PAGE_MIDI_LEARN */
+    /* CUSTOMIZE click opens MIDI Learn window, second click starts learn on row 0 (Reverb) */
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_CUSTOMIZE, 1);
+    send_input(app, state_buf.data(), RESONA_EVENT_CLICK, RESONA_INPUT_CUSTOMIZE, 1);
+    /* CUSTOMIZE long-press cancels learn and MUST NOT trigger Freeze! */
+    send_input(app, state_buf.data(), RESONA_EVENT_LONG, RESONA_INPUT_CUSTOMIZE, 1);
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 1u, "Long-press cancels learn without triggering Freeze");
+    /* Second CUSTOMIZE long-press closes window and MUST NOT trigger Freeze! */
+    send_input(app, state_buf.data(), RESONA_EVENT_LONG, RESONA_INPUT_CUSTOMIZE, 1);
+    check((((uint32_t)g_mod_params[WS_P_STATE]) & 7u) == 1u, "Long-press closes MIDI Learn window without triggering Freeze");
+    /* SELECTOR turn exits PAGE_MIDI_LEARN cleanly back to PAGE_CORE */
+    send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_SELECTOR, 1);
+    /* Verify we are back on PAGE_CORE by turning CUSTOMIZE (machine 0 -> 1) */
+    send_input(app, state_buf.data(), RESONA_EVENT_TURN, RESONA_INPUT_CUSTOMIZE, 1);
+    check(g_mod_params[WS_P_MACHINE] == 1.0f, "SELECTOR scroll exits PAGE_MIDI_LEARN to PAGE_CORE");
 }
 
 } /* namespace test_harness */
