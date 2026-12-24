@@ -125,9 +125,6 @@ struct AppState {
     uint32_t      push_fail_count;
     int32_t       last_push_rc;
     uint8_t       in_lvl, out_lvl, cpu_pct, dsp_load_pct;
-    uint8_t       lim_gr_pct;
-    uint8_t       lim_gr_hold;  /* Peak GR seen since last tx_info() so brief plucks reach editor */
-    uint8_t       lim_raw_frac; /* Item 8 diagnostic: raw fractional tag 0..90 from WS_P_STATE */
     uint32_t      idle_ms;
     uint32_t      viz_t_ms;
     uint32_t      viz_accum_ms;
@@ -382,7 +379,6 @@ void refresh_meters_and_load(AppState *s)
     uint8_t out_m = s->out_lvl;
     uint8_t cpu_m = s->cpu_pct;
     uint8_t dsp_m = s->dsp_load_pct;
-    uint8_t gr_m  = s->lim_gr_pct;
     if (P->meters) {
         P->meters(&in_m, &out_m, &cpu_m);
     }
@@ -399,29 +395,14 @@ void refresh_meters_and_load(AppState *s)
     } else {
         dsp_m = cpu_m;
     }
-    /* Read limiter gain reduction piggybacked in fractional part of param 11 */
-    if (s->module_ok && P->program_effect_param_get) {
-        float pv = 0.0f;
-        if (P->program_effect_param_get(s->module_effect, WS_P_STATE, &pv) == RESONA_OK) {
-            float whole = (float)((uint32_t)ws_clampf(pv, 0.0f, WS_STATE_PACKED_MAX));
-            float frac = pv - whole;
-            if (frac < 0.0f) frac = 0.0f;
-            s->lim_raw_frac = (uint8_t)(frac * 100.0f + 0.5f);
-            float gr = frac / 0.90f;
-            if (gr > 1.0f) gr = 1.0f;
-            gr_m = (uint8_t)(gr * 100.0f + 0.5f);
-        }
-    }
     if (in_m != s->in_lvl || out_m != s->out_lvl || cpu_m != s->cpu_pct ||
-        dsp_m != s->dsp_load_pct || gr_m != s->lim_gr_pct) {
+        dsp_m != s->dsp_load_pct) {
         s->in_lvl = in_m;
         s->out_lvl = out_m;
         s->cpu_pct = cpu_m;
         s->dsp_load_pct = dsp_m;
-        s->lim_gr_pct = gr_m;
         s->dirty = 1;
     }
-    if (gr_m > s->lim_gr_hold) s->lim_gr_hold = gr_m;
 }
 
 int push_param(AppState *s, uint32_t idx, float val)
@@ -709,8 +690,7 @@ void tx_info(AppState *s, uint32_t port, uint8_t seq)
     raw[11] = (uint8_t)(s->store_writes & 0xFFu);
     raw[12] = lc;
     raw[13] = lk;
-    raw[14] = s->lim_gr_hold > s->lim_gr_pct ? s->lim_gr_hold : s->lim_gr_pct;
-    s->lim_gr_hold = s->lim_gr_pct;
+    raw[14] = 0u; /* Reserved (FW 1.06 does not poll live mod_get_param() GR during playback) */
     send_sysex_raw(s, port, WS_CMD_INFO_DATA, seq, raw, sizeof(raw));
 }
 
@@ -930,7 +910,6 @@ void handle_sysex(AppState *s, uint32_t port, const uint8_t *data, uint32_t len)
             uint8_t lc  = raw[1] < WS_LIM_CEIL_MIN ? (uint8_t)WS_LIM_CEIL_MIN : (raw[1] > WS_LIM_CEIL_MAX ? (uint8_t)WS_LIM_CEIL_MAX : raw[1]);
             uint8_t lk  = raw[2] > WS_LIM_KNEE_MAX ? (uint8_t)WS_LIM_KNEE_MAX : raw[2];
             set_live_limiter(s, lon, lc, lk);
-            if (!lon) { s->lim_gr_pct = 0u; s->lim_gr_hold = 0u; }
             push_param(s, WS_P_STATE, (float)cur_packed_state_and_lim(s));
             mark_store_dirty(s);
             tx_info(s, port, seq);
@@ -1246,10 +1225,7 @@ void draw_footer(AppState *s, resona_ui *ui)
         } else {
             uint8_t lon = 0u, lc = 95u, lk = 70u;
             get_live_limiter(s, &lon, &lc, &lk);
-            char lb[16];
-            if (lon) P->format(lb, sizeof(lb), "L:%u%%", (unsigned)s->lim_gr_pct);
-            else     P->format(lb, sizeof(lb), "L:OFF");
-            ui->text(ui->ctx, 276, 158, 1, (lon && s->lim_gr_pct > 0u) ? kColSel : kColMuted, lb);
+            ui->text(ui->ctx, 276, 158, 1, lon ? kColSel : kColMuted, lon ? "L:ON" : "L:OFF");
         }
     }
 }
@@ -1357,11 +1333,9 @@ void draw_screen(AppState *s)
         ui->text(ui->ctx, 10, 86, 1, kColText, line);
         uint8_t lon = 1u, lc = 95u, lk = 70u;
         get_live_limiter(s, &lon, &lc, &lk);
-        if (lon) P->format(line, sizeof(line), "Load: %u%% In:%u Out:%u L:%u%% f:%u",
-                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl,
-                           (unsigned)s->lim_gr_pct, (unsigned)s->lim_raw_frac);
-        else     P->format(line, sizeof(line), "Load: %u%%  In:%u Out:%u  LIM:OFF",
-                           (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl);
+        P->format(line, sizeof(line), "Load:%u%% In:%u/9 Out:%u/9 LIM:%s",
+                  (unsigned)s->dsp_load_pct, (unsigned)s->in_lvl, (unsigned)s->out_lvl,
+                  lon ? "ON" : "OFF");
         ui->text(ui->ctx, 10, 104, 1, kColMuted, line);
         P->format(line, sizeof(line), "Audio: %u Hz  Buf: %u frm  TXerr:%u",
                   (unsigned)s->sample_rate, (unsigned)s->block_frames, (unsigned)s->midi_send_err);
@@ -1698,8 +1672,6 @@ int app_init(void *state, const resona_platform *platform)
     s->push_fail_count = 0u;
     s->last_push_rc = RESONA_OK;
     s->dsp_load_pct = 0u;
-    s->lim_gr_pct = 0u;
-    s->lim_gr_hold = 0u;
     s->idle_ms = 0u;
     s->viz_t_ms = 0u;
     s->viz_accum_ms = 0u;

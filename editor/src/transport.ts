@@ -166,8 +166,9 @@ function onSysex(u: Uint8Array) {
       ceil: f.raw.length >= 14 ? clamp(f.raw[12], 50, 100) : st.lim.ceil,
       knee: f.raw.length >= 14 ? clamp(f.raw[13], 0, 100) : st.lim.knee,
     }
-    const limGr = f.raw.length >= 15 ? clamp(f.raw[14], 0, 100) : st.limGr
-    const update: Partial<Store> = { active: f.raw[2] === 127 ? -1 : f.raw[2], channel: f.raw[3], live, limGr }
+    const inLvl = f.raw.length >= 11 ? clamp(f.raw[9], 0, 9) : st.inLvl
+    const outLvl = f.raw.length >= 11 ? clamp(f.raw[10], 0, 9) : st.outLvl
+    const update: Partial<Store> = { active: f.raw[2] === 127 ? -1 : f.raw[2], channel: f.raw[3], live, inLvl, outLvl }
     if (!isLocked('lim_ceil') && !isLocked('lim_knee')) update.lim = lim
     st.set(update)
   } else if (f.cmd === CMD.LIVE_PARAM && f.raw.length >= 5) {
@@ -247,17 +248,13 @@ function startInfoPoll() {
   pollPaused = false
   consecutivePollTimeouts = 0
   pollBackoffUntil = 0
-  const period = bleChar ? 900 : 250
-  let tick = 0
+  const period = bleChar ? 900 : 350
   infoPollTimer = setInterval(() => {
     if (!connected() || pollPaused || readingAll) return
     if (pending.size > 0 || activeDragKeys.size > 0 || liveInFlight || limInFlight) return
     if (Date.now() < pollBackoffUntil) return
-    const limOn = useStore.getState().lim.on
-    /* Item 2: Avoid idle BLE GET_INFO flood; poll on BLE only when Limiter is ON (for Hit meter). */
-    if (bleChar && !limOn) return
-    /* On USB, poll every 250 ms while Limiter is ON for crisp Hit meter, else every 750 ms. */
-    if (!bleChar && !limOn && (tick++ % 3) !== 0) return
+    /* Keep idle BLE quiet (known FW 1.06 29 s BLE issue); USB polls smoothly for IN/OUT meters. */
+    if (bleChar && !useStore.getState().lim.on) return
     sendCmd(CMD.GET_INFO, []).catch(() => {})
   }, period)
 }

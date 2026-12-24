@@ -4,7 +4,8 @@ import { DEFAULT_LIM, Device, Limiter, Preset, defaultCtrls, factory } from './p
 export type Store = {
   live: { core: number[]; ctrls: number[] }
   lim: Limiter
-  limGr: number
+  inLvl: number
+  outLvl: number
   presets: Preset[]
   selected: number
   active: number
@@ -22,7 +23,8 @@ export type Store = {
 export const useStore = create<Store>((set) => ({
   live: { core: [0, 1200, 0, 30, 50, 30, 1], ctrls: defaultCtrls() },
   lim: { ...DEFAULT_LIM },
-  limGr: 0,
+  inLvl: 0,
+  outLvl: 0,
   presets: Array.from({ length: 12 }, (_, i) => factory(i)),
   selected: 0, active: 0, channel: 0, status: 'Disconnected', isConn: false,
   log: [], devices: [], deviceId: '', notice: null, confirmPrompt: null,

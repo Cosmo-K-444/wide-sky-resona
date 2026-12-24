@@ -215,10 +215,17 @@ export function PresetPanel() {
         <button className={st.lim.on ? 'on' : ''} onClick={toggleLim}>{st.lim.on ? 'ON' : 'OFF'}</button>
         <Knob dragKey="lim_ceil" label="Ceiling" value={st.lim.ceil} min={50} max={100} unit="%" small onChange={(v) => setLimCeil(v, false)} onCommit={(v) => setLimCeil(v, true)} />
         <Knob dragKey="lim_knee" label="Knee" value={st.lim.knee} min={0} max={100} unit="%" small onChange={(v) => setLimKnee(v, false)} onCommit={(v) => setLimKnee(v, true)} />
-        <div className="hitMeter">
-          <span className="hitLabel">Hit</span>
-          <div className="hitTrack"><div className="hitFill" style={{ width: `${clamp(st.limGr, 0, 100)}%` }} /></div>
-          <span className="hitPct">{st.limGr}%</span>
+        <div className="ioMeters" aria-label="Pedal input and output levels (0 to 9)">
+          <div className="ioMeter">
+            <span className="hitLabel">IN</span>
+            <div className="hitTrack"><div className="ioFill" style={{ width: `${(clamp(st.inLvl, 0, 9) / 9) * 100}%` }} /></div>
+            <span className="ioVal">{st.inLvl}/9</span>
+          </div>
+          <div className="ioMeter">
+            <span className="hitLabel">OUT</span>
+            <div className="hitTrack"><div className="ioFill out" style={{ width: `${(clamp(st.outLvl, 0, 9) / 9) * 100}%` }} /></div>
+            <span className="ioVal">{st.outLvl}/9</span>
+          </div>
         </div>
       </div>
 
