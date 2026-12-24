@@ -105,7 +105,14 @@ function parse(u: Uint8Array) {
 
 let seq = 0
 let queue: Promise<any> = Promise.resolve()
-const pending = new Map<number, { resolve: (v: any) => void; timer: any }>()
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }>()
+function clearPending(reason = 'Disconnected') {
+  for (const p of pending.values()) {
+    clearTimeout(p.timer)
+    p.reject(new Error(reason))
+  }
+  pending.clear()
+}
 const activeDragKeys = new Set<string>() /* Authoritative local drag guard */
 const settleUntil = new Map<string, number>() /* Post-release echo settle lock (Item 4) */
 let liveInFlightKey = ''
@@ -159,8 +166,9 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
     if (!midiOut && !bleChar) { log('Disconnected'); return null }
     const s = (seq = (seq + 1) & 127), fr = frame(cmd, s, raw)
     if (fr.length > 256) throw new Error('Frame too large')
+    let timer: any
     const ack = new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         pending.delete(s)
         log(`TIMEOUT cmd=0x${cmd.toString(16)} seq=${s}`)
         if (cmd === CMD.GET_INFO || cmd === CMD.SET_LIMITER) {
@@ -176,9 +184,16 @@ function sendCmd(cmd: number, raw: number[], allowUnverified = false): Promise<a
         }
         reject(new Error('Timeout'))
       }, 2000)
-      pending.set(s, { resolve, timer })
+      pending.set(s, { resolve, reject, timer })
     })
-    await sendRaw(fr)
+    ack.catch(() => {})
+    try {
+      await sendRaw(fr)
+    } catch (e) {
+      clearTimeout(timer)
+      pending.delete(s)
+      throw e
+    }
     return ack
   })
 }
@@ -264,8 +279,8 @@ function onSysex(u: Uint8Array) {
     st.set({ live })
   } else if (f.cmd === CMD.PRESET_DATA) {
     const slot = f.raw[0], ci = f.raw[2]
-    let rec: Preset = rxPreset.get(slot) || { used: 0, name: '', lim: { ...DEFAULT_LIM }, core: Array(7).fill(0), ctrls: defaultCtrls() }
     if (ci === 0 && f.raw.length >= 164) {
+      const rec: Preset = { used: 0, name: '', lim: { ...DEFAULT_LIM }, core: Array(7).fill(0), ctrls: defaultCtrls() }
       rec.used = f.raw[4]
       rec.name = String.fromCharCode(...f.raw.slice(5, 21)).replace(/\0+$/, '')
       rec.lim = { on: f.raw[21] ? 1 : 0, ceil: clamp(f.raw[22], 50, 100), knee: clamp(f.raw[23], 0, 100) }
@@ -274,6 +289,8 @@ function onSysex(u: Uint8Array) {
       for (let i = 0; i < 28; i++) { rec.ctrls[i] = rf32(f.raw, o); o += 4 }
       rxPreset.set(slot, rec)
     } else if (ci === 1 && f.raw.length >= 132) {
+      if (!rxPreset.has(slot)) return
+      const rec = rxPreset.get(slot)!
       let o = 4
       for (let i = 0; i < 32; i++) { rec.ctrls[28 + i] = rf32(f.raw, o); o += 4 }
       const presets = [...st.presets]; presets[slot] = rec; rxPreset.delete(slot); st.set({ presets })
@@ -364,7 +381,7 @@ async function verify(label: string) {
   }
 }
 
-function clearUsb() { if (midiIn) midiIn.onmidimessage = null; midiIn = null; midiOut = null }
+function clearUsb() { if (midiIn) midiIn.onmidimessage = null; midiIn = null; midiOut = null; clearPending() }
 async function connectUsb() {
   const nav: any = navigator
   if (!nav.requestMIDIAccess) { log('Web MIDI unavailable'); return }
@@ -400,6 +417,8 @@ async function selectDevice(d: Device) {
 }
 async function disconnectBle() {
   stopInfoPoll()
+  clearPending()
+  bleBuf = []
   if (bleDevice && bleDisconnectHandler) bleDevice.removeEventListener('gattserverdisconnected', bleDisconnectHandler)
   if (bleChar && bleValueHandler) bleChar.removeEventListener?.('characteristicvaluechanged', bleValueHandler)
   try { bleDevice?.gatt?.disconnect() } catch {}
@@ -412,7 +431,7 @@ async function connectBle() {
     await disconnectBle(); clearUsb(); verified = false
     const dev = await nav.bluetooth.requestDevice({ filters: [{ services: ['03b80e5a-ede8-4b33-a751-6ce34ec4c700'] }] })
     bleDevice = dev
-    bleDisconnectHandler = () => { bleChar = null; verified = false; stopInfoPoll(); useStore.getState().set({ status: 'Disconnected', isConn: false }); log('BLE disconnected.') }
+    bleDisconnectHandler = () => { bleChar = null; verified = false; bleBuf = []; stopInfoPoll(); clearPending(); useStore.getState().set({ status: 'Disconnected', isConn: false }); log('BLE disconnected.') }
     dev.addEventListener('gattserverdisconnected', bleDisconnectHandler)
     const srv = await dev.gatt.connect()
     const svc = await srv.getPrimaryService('03b80e5a-ede8-4b33-a751-6ce34ec4c700')
@@ -578,30 +597,43 @@ function PresetPanel() {
   const save = async () => {
     const presets = [...st.presets]
     presets[st.selected] = { used: 1, name: presets[st.selected].name, lim: { ...st.lim }, core: [...st.live.core], ctrls: [...st.live.ctrls] }
-    st.set({ presets })
-    if (connected() && (await writePreset(st.selected, presets[st.selected]))) {
-      await sendCmd(CMD.READ_ONE, [st.selected])
+    if (!connected()) { st.set({ presets }); return }
+    try {
+      if (!(await writePreset(st.selected, presets[st.selected]))) { log(`Save failed slot ${st.selected + 1}`); return }
+      st.set({ presets })
+      await sendCmd(CMD.READ_ONE, [st.selected]).catch(() => {})
       log(`Saved slot ${st.selected + 1}`)
-    }
+    } catch { log(`Save failed slot ${st.selected + 1}`) }
   }
   const rename = async () => {
     if (!validName(name)) { alert('Invalid name'); return }
-    const presets = [...st.presets]; presets[st.selected] = { ...presets[st.selected], name }; st.set({ presets })
-    if (connected()) {
-      await sendCmd(CMD.RENAME, [st.selected, name.length, ...[...name].map((c) => c.charCodeAt(0))])
-      await sendCmd(CMD.READ_ONE, [st.selected])
-    }
+    const presets = [...st.presets]; presets[st.selected] = { ...presets[st.selected], name }
+    if (!connected()) { st.set({ presets }); return }
+    try {
+      const a = await sendCmd(CMD.RENAME, [st.selected, name.length, ...[...name].map((c) => c.charCodeAt(0))])
+      if (!a || a.err !== 0) { log(`Rename failed slot ${st.selected + 1}`); return }
+      st.set({ presets })
+      await sendCmd(CMD.READ_ONE, [st.selected]).catch(() => {})
+    } catch { log(`Rename failed slot ${st.selected + 1}`) }
   }
   const del = async () => {
-    const presets = [...st.presets]; presets[st.selected] = { ...presets[st.selected], used: 0, name: '' }; st.set({ presets })
-    if (connected()) await sendCmd(CMD.DELETE, [st.selected])
+    const presets = [...st.presets]; presets[st.selected] = { ...presets[st.selected], used: 0, name: '' }
+    if (!connected()) { st.set({ presets }); return }
+    try {
+      const a = await sendCmd(CMD.DELETE, [st.selected])
+      if (!a || a.err !== 0) { log(`Delete failed slot ${st.selected + 1}`); return }
+      st.set({ presets })
+    } catch { log(`Delete failed slot ${st.selected + 1}`) }
   }
   const copy = async () => {
-    const presets = [...st.presets]; presets[copySlot] = JSON.parse(JSON.stringify(presets[st.selected])); st.set({ presets })
-    if (connected()) {
-      await sendCmd(CMD.COPY_PRESET, [st.selected, copySlot])
-      await sendCmd(CMD.READ_ONE, [copySlot])
-    }
+    const presets = [...st.presets]; presets[copySlot] = JSON.parse(JSON.stringify(presets[st.selected]))
+    if (!connected()) { st.set({ presets }); return }
+    try {
+      const a = await sendCmd(CMD.COPY_PRESET, [st.selected, copySlot])
+      if (!a || a.err !== 0) { log(`Copy failed slot ${copySlot + 1}`); return }
+      st.set({ presets })
+      await sendCmd(CMD.READ_ONE, [copySlot]).catch(() => {})
+    } catch { log(`Copy failed slot ${copySlot + 1}`) }
   }
   const changeChannel = async (ch: number) => {
     st.set({ channel: ch })
@@ -654,13 +686,21 @@ function PresetPanel() {
       const slot = Number(kv.preset) - 1
       if (!Number.isInteger(slot) || slot < 0 || slot > 11) { drop++; continue }
       if (!validName(kv.name || '')) { alert('Backup rejected'); return }
-      const core = (kv.core || '').split(',').map(Number), ctrls = (kv.ctrls || '').split(',').map(Number)
-      if (core.length !== 7 || core.some((v: number) => !Number.isFinite(v))) { if (ver < 2) clampCount++; else { alert('Backup rejected'); return } }
+      let core = (kv.core || '').split(',').map(Number)
+      const ctrls = (kv.ctrls || '').split(',').map(Number)
+      if (core.length !== 7 || core.some((v: number) => !Number.isFinite(v))) {
+        if (ver < 2) { core = [...factory(slot).core]; clampCount++ }
+        else { alert('Backup rejected'); return }
+      }
       if (ver >= 1 && (ctrls.length !== 60 || ctrls.some((v: number) => !Number.isFinite(v)))) { alert('Backup rejected'); return }
       const m = clamp(Math.round(core[0]), 0, 11); if (m !== core[0]) clampCount++; core[0] = m
       const ms = MACHINES[m]
       if (core[1] < ms.min || core[1] > ms.max) { if (ver < 2) { core[1] = clamp(core[1], ms.min, ms.max); clampCount++ } else { alert('Backup rejected'); return } }
-      if (Math.round(core[6]) < 0 || Math.round(core[6]) > 5) { if (ver < 2) { core[6] = 1; clampCount++ } else { alert('Backup rejected'); return } }
+      let stVal = Math.round(core[6])
+      if (stVal < 0 || stVal > 7) { if (ver < 2) { stVal &= 7; clampCount++ } else { alert('Backup rejected'); return } }
+      if ((stVal & 1) === 0 && (stVal & 6) !== 0) { stVal = 0; clampCount++ }
+      else if ((stVal & 2) !== 0 && (stVal & 4) !== 0) { stVal = 3; clampCount++ }
+      core[6] = stVal
       let lim: Limiter = { ...DEFAULT_LIM }
       if (kv.lim) {
         const lp = kv.lim.split(',').map(Number)
@@ -677,11 +717,22 @@ function PresetPanel() {
       fill--; replace++
     }
     if (ver < 2 && !confirm(`Converted v${ver} to v2: fill=${fill}, drop=${drop}, clamp=${clampCount}, replace=${replace}`)) return
-    st.set({ presets: parsed })
     if (connected()) {
-      for (let i = 0; i < 12; i++) if (!(await writePreset(i, parsed[i], CMD.WRITE_ALL))) { log(`Restore stopped slot ${i + 1}`); return }
+      for (let i = 0; i < 12; i++) {
+        let ok = false
+        try { ok = await writePreset(i, parsed[i], CMD.WRITE_ALL) } catch { ok = false }
+        if (!ok) {
+          log(`Restore stopped slot ${i + 1}`)
+          if (i > 0) await readAll()
+          return
+        }
+      }
+      st.set({ presets: parsed })
       log('Restore complete')
-    } else log('Backup validated')
+    } else {
+      st.set({ presets: parsed })
+      log('Backup validated')
+    }
   }
 
   return (
