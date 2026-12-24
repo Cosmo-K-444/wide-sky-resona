@@ -105,13 +105,6 @@ float mod_get_param(const void *ptr, uint32_t idx)
 {
     const State *st = static_cast<const State *>(ptr);
     if (idx >= WIDESKY_MODULE_PARAMS) return 0.0f;
-    if (idx == WS_P_STATE) {
-        /* Decision 1: piggyback read-only limiter GR (0..0.90) as fractional tag (Loop+Tail pattern). */
-        float gr_frac = st->dsp.lim_gr * 0.90f;
-        if (gr_frac < 0.0f) gr_frac = 0.0f;
-        if (gr_frac > 0.90f) gr_frac = 0.90f;
-        return st->dsp.params[WS_P_STATE] + gr_frac;
-    }
     return st->dsp.params[idx];
 }
 
