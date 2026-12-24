@@ -23,7 +23,8 @@ export const CMD = {
   READ_ONE: 2, WRITE_ONE: 3, WRITE_ALL: 4, RENAME: 5, DELETE: 6, REORDER: 7,
   READ_LIVE: 8, LIVE_PARAM: 10, LOAD_PRESET: 11, COPY_PRESET: 12,
   GET_INFO: 13, SET_MIDI_CH: 14, SET_STATE: 15, SET_LIMITER: 16,
-  ACK: 64, PRESET_DATA: 65, LIVE_DATA: 66, INFO_DATA: 67,
+  GET_LEARN: 17, SET_LEARN: 18, START_LEARN: 19, CANCEL_LEARN: 20, CLEAR_LEARN: 21, RESET_LEARN: 22,
+  ACK: 64, PRESET_DATA: 65, LIVE_DATA: 66, INFO_DATA: 67, LEARN_DATA: 68, LEARN_EVENT: 69,
 }
 export const ERR = ['OK', 'BAD_FRAME', 'BAD_CHECKSUM', 'BAD_CMD', 'BAD_SLOT', 'BAD_CHUNK', 'BAD_NAME', 'BAD_VALUE', 'STORAGE', 'MODULE', 'BUSY', 'BAD_MIDI_CH']
 export const defaultCtrls = () => MACHINES.flatMap((m) => m.ctrls.map((c) => c[3]))
@@ -72,3 +73,156 @@ export function parse(u: Uint8Array, onChecksumError?: () => void) {
 }
 
 export const validName = (s: string) => s.length <= 16 && /^[A-Za-z0-9 _\-+]*$/.test(s)
+
+/* ---- MIDI Learn Schema v3 (80-byte global table) ------------------------- */
+export const LEARN_NONE = 0xFF
+export const DIRECT_PC_BIT = 0x40
+export const DIRECT_MAPPED_BIT = 0x80
+export const LEARN_KIND = { CC_TARGET: 0, PRESET_PC: 1, DIRECT: 2 } as const
+export const LEARN_EVENT_STATUS = { WAITING: 0, CAPTURED: 1, CANCELLED: 2 } as const
+
+export type LearnTargetDef = { idx: number; label: string; kind: 'switch' | 'knob' | 'button' }
+export const LEARN_TARGETS: LearnTargetDef[] = [
+  { idx: 0, label: 'Reverb ON/OFF', kind: 'switch' },
+  { idx: 1, label: 'Freeze', kind: 'switch' },
+  { idx: 2, label: 'Infinite', kind: 'switch' },
+  { idx: 3, label: 'Limiter ON/OFF', kind: 'switch' },
+  { idx: 4, label: 'Machine', kind: 'knob' },
+  { idx: 5, label: 'Decay', kind: 'knob' },
+  { idx: 6, label: 'Pre-delay', kind: 'knob' },
+  { idx: 7, label: 'Mix', kind: 'knob' },
+  { idx: 8, label: 'Tone', kind: 'knob' },
+  { idx: 9, label: 'Modulation', kind: 'knob' },
+  { idx: 10, label: 'Limiter Ceiling', kind: 'knob' },
+  { idx: 11, label: 'Limiter Knee', kind: 'knob' },
+  { idx: 12, label: 'Preset Knob', kind: 'knob' },
+  { idx: 13, label: 'Control 1', kind: 'knob' },
+  { idx: 14, label: 'Control 2', kind: 'knob' },
+  { idx: 15, label: 'Control 3', kind: 'knob' },
+  { idx: 16, label: 'Control 4', kind: 'knob' },
+  { idx: 17, label: 'Control 5', kind: 'knob' },
+  { idx: 18, label: 'Preset Next', kind: 'button' },
+  { idx: 19, label: 'Preset Prev', kind: 'button' },
+]
+
+export type CcTargetMap = { cc: number; mode: number }
+export type DirectPresetMap = { used: boolean; slot: number; mapped: boolean; isPc: boolean; num: number }
+export type MidiLearnTable = { targets: CcTargetMap[]; presetPc: number[]; direct: DirectPresetMap[] }
+
+export const defaultMidiLearn = (): MidiLearnTable => ({
+  targets: Array.from({ length: 20 }, () => ({ cc: LEARN_NONE, mode: 0 })),
+  presetPc: Array(12).fill(LEARN_NONE),
+  direct: Array.from({ length: 12 }, (_, i) => ({ used: false, slot: i, mapped: false, isPc: false, num: LEARN_NONE })),
+})
+
+export function encodeMidiLearn(t: MidiLearnTable): number[] {
+  const out = [1, 5, 12, 0]
+  for (let i = 0; i < 20; i++) {
+    const e = t.targets[i] || { cc: LEARN_NONE, mode: 0 }
+    const cc = e.cc >= 0 && e.cc <= 127 ? Math.round(e.cc) : LEARN_NONE
+    const def = LEARN_TARGETS[i]
+    const maxMode = def.kind === 'switch' ? 1 : def.kind === 'knob' ? 2 : 0
+    const mode = clamp(Math.round(e.mode || 0), 0, maxMode)
+    out.push(cc, mode)
+  }
+  for (let i = 0; i < 12; i++) {
+    const pc = t.presetPc[i]
+    out.push(pc >= 0 && pc <= 127 ? Math.round(pc) : LEARN_NONE)
+  }
+  for (let i = 0; i < 12; i++) {
+    const d = t.direct[i]
+    if (!d || !d.used || d.slot < 0 || d.slot > 11) {
+      out.push(LEARN_NONE, LEARN_NONE)
+    } else if (!d.mapped || d.num < 0 || d.num > 127) {
+      out.push(d.slot & 0x0F, LEARN_NONE)
+    } else {
+      out.push((d.slot & 0x0F) | DIRECT_MAPPED_BIT | (d.isPc ? DIRECT_PC_BIT : 0), d.num & 0x7F)
+    }
+  }
+  return out
+}
+
+export function decodeMidiLearn(raw: number[]): MidiLearnTable {
+  const t = defaultMidiLearn()
+  if (raw.length < 80) return t
+  let o = 4
+  for (let i = 0; i < 20; i++) {
+    const cc = raw[o] <= 127 ? raw[o] : LEARN_NONE
+    const def = LEARN_TARGETS[i]
+    const maxMode = def.kind === 'switch' ? 1 : def.kind === 'knob' ? 2 : 0
+    const mode = raw[o + 1] <= maxMode ? raw[o + 1] : 0
+    t.targets[i] = { cc, mode }
+    o += 2
+  }
+  for (let i = 0; i < 12; i++) {
+    t.presetPc[i] = raw[o] <= 127 ? raw[o] : LEARN_NONE
+    o++
+  }
+  for (let i = 0; i < 12; i++) {
+    const sf = raw[o], num = raw[o + 1]
+    o += 2
+    if (sf === LEARN_NONE || (sf & 0x0F) > 11) {
+      t.direct[i] = { used: false, slot: i, mapped: false, isPc: false, num: LEARN_NONE }
+    } else {
+      const slot = sf & 0x0F
+      const mapped = (sf & DIRECT_MAPPED_BIT) !== 0 && num <= 127
+      t.direct[i] = { used: true, slot, mapped, isPc: mapped && (sf & DIRECT_PC_BIT) !== 0, num: mapped ? num : LEARN_NONE }
+    }
+  }
+  return t
+}
+
+export function serializeLearnBackup(t: MidiLearnTable): string {
+  const tg = t.targets.map((x) => `${x.cc <= 127 ? x.cc : '-'}:${x.mode}`).join(',')
+  const pc = t.presetPc.map((x) => (x <= 127 ? String(x) : '-')).join(',')
+  const dr = t.direct.map((d) => (!d.used ? '-' : d.mapped ? `${d.slot}:${d.isPc ? 'P' : 'C'}:${d.num}` : `${d.slot}:-:-`)).join(',')
+  return `learn=targets=${tg}|pc=${pc}|direct=${dr}`
+}
+
+export function parseLearnBackup(line: string): MidiLearnTable | null {
+  if (!line.startsWith('learn=')) return null
+  const body = line.slice(6)
+  const kv: Record<string, string> = {}
+  for (const part of body.split('|')) {
+    const e = part.indexOf('=')
+    if (e > 0) kv[part.slice(0, e)] = part.slice(e + 1)
+  }
+  const t = defaultMidiLearn()
+  const tg = (kv.targets || '').split(',')
+  if (tg.length !== 20) return null
+  for (let i = 0; i < 20; i++) {
+    const [cs, ms] = tg[i].split(':')
+    const cc = cs === '-' ? LEARN_NONE : Number(cs)
+    const mode = Number(ms)
+    if ((cc !== LEARN_NONE && (!Number.isInteger(cc) || cc < 0 || cc > 127)) || !Number.isInteger(mode) || mode < 0) return null
+    const def = LEARN_TARGETS[i]
+    const maxMode = def.kind === 'switch' ? 1 : def.kind === 'knob' ? 2 : 0
+    t.targets[i] = { cc, mode: clamp(mode, 0, maxMode) }
+  }
+  const pcs = (kv.pc || '').split(',')
+  if (pcs.length !== 12) return null
+  for (let i = 0; i < 12; i++) {
+    const v = pcs[i] === '-' ? LEARN_NONE : Number(pcs[i])
+    if (v !== LEARN_NONE && (!Number.isInteger(v) || v < 0 || v > 127)) return null
+    t.presetPc[i] = v
+  }
+  const drs = (kv.direct || '').split(',')
+  if (drs.length !== 12) return null
+  for (let i = 0; i < 12; i++) {
+    if (drs[i] === '-') {
+      t.direct[i] = { used: false, slot: i, mapped: false, isPc: false, num: LEARN_NONE }
+    } else {
+      const [ss, ks, ns] = drs[i].split(':')
+      const slot = Number(ss)
+      if (!Number.isInteger(slot) || slot < 0 || slot > 11) return null
+      if (ks === '-') {
+        t.direct[i] = { used: true, slot, mapped: false, isPc: false, num: LEARN_NONE }
+      } else {
+        const num = Number(ns)
+        if ((ks !== 'C' && ks !== 'P') || !Number.isInteger(num) || num < 0 || num > 127) return null
+        t.direct[i] = { used: true, slot, mapped: true, isPc: ks === 'P', num }
+      }
+    }
+  }
+  return t
+}

@@ -4,6 +4,7 @@ import { useStore } from './store'
 import { connected, sendCmd, sendLive, settleUntil } from './transport'
 import { CTRL_TOOLTIPS } from './tooltips'
 import { Knob, setActiveKnobListener } from './components/Knob'
+import { MidiLearnPanel } from './components/MidiLearnPanel'
 import { PresetPanel } from './components/PresetPanel'
 
 export default function App() {
@@ -94,6 +95,7 @@ export default function App() {
         </div>
       </section>
       <PresetPanel />
+      <MidiLearnPanel />
       {st.confirmPrompt && (
         <div className="noticeOverlay" role="alertdialog" aria-modal="true">
           <div className="noticeCard">

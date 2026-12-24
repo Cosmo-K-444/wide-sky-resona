@@ -1,5 +1,7 @@
 import { create } from 'zustand'
-import { DEFAULT_LIM, Device, Limiter, Preset, defaultCtrls, factory } from './protocol'
+import { DEFAULT_LIM, Device, Limiter, MidiLearnTable, Preset, defaultCtrls, defaultMidiLearn, factory } from './protocol'
+
+export type LearnWait = { kind: number; idx: number; slot: number; route: 'direct' | 'middleman' }
 
 export type Store = {
   live: { core: number[]; ctrls: number[] }
@@ -7,6 +9,11 @@ export type Store = {
   inLvl: number
   outLvl: number
   presets: Preset[]
+  midiLearn: MidiLearnTable
+  learnWait: LearnWait | null
+  midiLearnOpen: boolean
+  ctrlStatus: string
+  ctrlConn: boolean
   selected: number
   active: number
   channel: number
@@ -26,6 +33,11 @@ export const useStore = create<Store>((set) => ({
   inLvl: 0,
   outLvl: 0,
   presets: Array.from({ length: 12 }, (_, i) => factory(i)),
+  midiLearn: defaultMidiLearn(),
+  learnWait: null,
+  midiLearnOpen: false,
+  ctrlStatus: 'Disconnected',
+  ctrlConn: false,
   selected: 0, active: 0, channel: 0, status: 'Disconnected', isConn: false,
   log: [], devices: [], deviceId: '', notice: null, confirmPrompt: null,
   set: (p) => set(p),

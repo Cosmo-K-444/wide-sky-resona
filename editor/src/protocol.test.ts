@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CMD, DEFAULT_LIM, MACHINES, clamp, dec7, defaultCtrls, enc7, f32, factory, fmt, frame, parse, rf32, validName } from './protocol'
+import { CMD, DEFAULT_LIM, LEARN_NONE, MACHINES, clamp, dec7, decodeMidiLearn, defaultCtrls, defaultMidiLearn, enc7, encodeMidiLearn, f32, factory, fmt, frame, parse, parseLearnBackup, rf32, serializeLearnBackup, validName } from './protocol'
 
 describe('protocol.ts', () => {
   it('defines all 12 machines and 60 machine controls with expected flags', () => {
@@ -78,5 +78,35 @@ describe('protocol.ts', () => {
 
     expect(clamp(150, 0, 100)).toBe(100)
     expect(fmt(12.5)).toBe('12.5')
+  })
+
+  it('round-trips 80-byte MIDI Learn binary table and v3 backup text serialization', () => {
+    const t = defaultMidiLearn()
+    t.targets[0] = { cc: 14, mode: 1 }   /* Reverb Toggle */
+    t.targets[5] = { cc: 21, mode: 2 }   /* Decay Rel 1-127 */
+    t.presetPc[4] = 88
+    t.direct[0] = { used: true, slot: 9, mapped: true, isPc: false, num: 57 }
+    t.direct[1] = { used: true, slot: 11, mapped: true, isPc: true, num: 127 } /* PC 127 must not collide with 0xFF */
+    t.direct[2] = { used: true, slot: 3, mapped: false, isPc: false, num: LEARN_NONE }
+
+    const raw = encodeMidiLearn(t)
+    expect(raw).toHaveLength(80)
+    const fr = frame(CMD.SET_LEARN, 7, raw)
+    expect(fr.length).toBe(103)
+    expect(fr.length).toBeLessThanOrEqual(256)
+
+    const dec = decodeMidiLearn(raw)
+    expect(dec.targets[0]).toEqual({ cc: 14, mode: 1 })
+    expect(dec.targets[5]).toEqual({ cc: 21, mode: 2 })
+    expect(dec.presetPc[4]).toBe(88)
+    expect(dec.direct[0]).toEqual({ used: true, slot: 9, mapped: true, isPc: false, num: 57 })
+    expect(dec.direct[1]).toEqual({ used: true, slot: 11, mapped: true, isPc: true, num: 127 })
+    expect(dec.direct[2]).toEqual({ used: true, slot: 3, mapped: false, isPc: false, num: LEARN_NONE })
+
+    const txt = serializeLearnBackup(t)
+    expect(txt.startsWith('learn=')).toBe(true)
+    const fromTxt = parseLearnBackup(txt)
+    expect(fromTxt).toEqual(dec)
+    expect(parseLearnBackup('learn=broken')).toBeNull()
   })
 })

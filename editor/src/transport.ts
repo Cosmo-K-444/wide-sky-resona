@@ -1,4 +1,4 @@
-import { CMD, DEFAULT_LIM, Device, ERR, Limiter, Preset, clamp, defaultCtrls, f32, frame, parse, rf32, sleep } from './protocol'
+import { CMD, DEFAULT_LIM, Device, ERR, LEARN_EVENT_STATUS, LEARN_KIND, LEARN_NONE, Limiter, MidiLearnTable, Preset, clamp, decodeMidiLearn, defaultCtrls, defaultMidiLearn, encodeMidiLearn, f32, frame, parse, rf32, sleep } from './protocol'
 import { Store, log, useStore } from './store'
 
 let seq = 0
@@ -234,6 +234,19 @@ function onSysex(u: Uint8Array) {
       if (!isLocked('lim_ceil') && !isLocked('lim_knee')) update.lim = rxLive.lim
       st.set(update)
     }
+  } else if (f.cmd === CMD.LEARN_DATA && f.raw.length >= 80) {
+    st.set({ midiLearn: decodeMidiLearn(f.raw) })
+  } else if (f.cmd === CMD.LEARN_EVENT && f.raw.length >= 6) {
+    const [status, kind, idx, slot, isPc, num] = f.raw
+    if (status === LEARN_EVENT_STATUS.WAITING) {
+      st.set({ learnWait: { kind, idx, slot, route: 'direct' } })
+    } else if (status === LEARN_EVENT_STATUS.CAPTURED) {
+      st.set({ learnWait: null })
+      log(`MIDI Learn captured ${isPc ? 'PC' : 'CC'} ${num}`)
+    } else {
+      st.set({ learnWait: null })
+      log('MIDI Learn cancelled')
+    }
   }
 }
 
@@ -250,6 +263,7 @@ export async function readAll() {
       await sendCmd(CMD.READ_ONE, [i])
       await sleep(gap)
     }
+    await sendCmd(CMD.GET_LEARN, []).catch(() => null)
     log('Read All complete')
   } catch {} finally {
     readingAll = false
@@ -390,3 +404,205 @@ export async function writePreset(slot: number, rec: Preset, cmd = CMD.WRITE_ONE
 }
 
 export const isBle = () => !!bleChar
+
+/* ---- MIDI Learn Commands & Phone Middleman Controller Forwarding --------- */
+export async function saveMidiLearn(table: MidiLearnTable) {
+  useStore.getState().set({ midiLearn: table })
+  if (!connected()) return true
+  try {
+    const a = await sendCmd(CMD.SET_LEARN, encodeMidiLearn(table))
+    return !!a && a.err === 0
+  } catch { return false }
+}
+
+export async function startLearn(kind: number, idx: number, slot: number, route: 'direct' | 'middleman') {
+  const st = useStore.getState()
+  if (st.learnWait) await cancelLearn()
+  if (route === 'middleman') {
+    if (!st.ctrlConn) { log('Connect MIDI controller first'); return }
+    st.set({ learnWait: { kind, idx, slot, route: 'middleman' } })
+    log('Middleman Learn waiting...')
+    return
+  }
+  if (!connected()) { log('Connect Resona Box first'); return }
+  const a = await sendCmd(CMD.START_LEARN, [kind, idx, slot]).catch(() => null)
+  if (a && a.err === 0) {
+    st.set({ learnWait: { kind, idx, slot, route: 'direct' } })
+    log('Pedal Learn waiting...')
+  }
+}
+
+export async function cancelLearn() {
+  const st = useStore.getState()
+  const w = st.learnWait
+  st.set({ learnWait: null })
+  if (w?.route === 'direct' && connected()) {
+    await sendCmd(CMD.CANCEL_LEARN, []).catch(() => {})
+  }
+}
+
+export async function clearLearnOne(kind: number, idx: number) {
+  const st = useStore.getState()
+  const next: MidiLearnTable = {
+    targets: st.midiLearn.targets.map((x) => ({ ...x })),
+    presetPc: [...st.midiLearn.presetPc],
+    direct: st.midiLearn.direct.map((x) => ({ ...x })),
+  }
+  if (kind === LEARN_KIND.CC_TARGET && idx < 20) next.targets[idx].cc = LEARN_NONE
+  else if (kind === LEARN_KIND.PRESET_PC && idx < 12) next.presetPc[idx] = LEARN_NONE
+  else if (kind === LEARN_KIND.DIRECT && idx < 12) next.direct[idx] = { used: false, slot: idx, mapped: false, isPc: false, num: LEARN_NONE }
+  st.set({ midiLearn: next })
+  if (connected()) {
+    await sendCmd(CMD.CLEAR_LEARN, [kind, idx]).catch(() => {})
+  }
+}
+
+export async function resetLearnAll() {
+  const next = defaultMidiLearn()
+  useStore.getState().set({ midiLearn: next, learnWait: null })
+  if (connected()) {
+    await sendCmd(CMD.RESET_LEARN, []).catch(() => {})
+  }
+  log('MIDI Learn reset')
+}
+
+async function forwardChannelMidiToResona(bytes: number[]) {
+  if (!connected() || bytes.length < 2) return
+  const st = useStore.getState()
+  const out = [...bytes]
+  if (st.channel >= 1 && st.channel <= 16) {
+    out[0] = (out[0] & 0xF0) | ((st.channel - 1) & 0x0F)
+  }
+  try {
+    if (bleChar) {
+      await bleChar.writeValueWithoutResponse(new Uint8Array([0x80, 0x80, ...out]))
+    } else if (midiOut) {
+      midiOut.send(new Uint8Array(out))
+    }
+  } catch {}
+}
+
+function handleMiddlemanMidi(bytes: number[]) {
+  if (bytes.length < 2) return
+  const status = bytes[0] & 0xF0
+  const isCc = status === 0xB0 && bytes.length >= 3
+  const isPc = status === 0xC0 && bytes.length >= 2
+  if (!isCc && !isPc) return
+
+  const st = useStore.getState()
+  const w = st.learnWait
+  if (w && w.route === 'middleman') {
+    const next: MidiLearnTable = {
+      targets: st.midiLearn.targets.map((x) => ({ ...x })),
+      presetPc: [...st.midiLearn.presetPc],
+      direct: st.midiLearn.direct.map((x) => ({ ...x })),
+    }
+    let captured = false
+    const num = bytes[1] & 0x7F
+    if (w.kind === LEARN_KIND.CC_TARGET && isCc && w.idx < 20) {
+      next.targets[w.idx].cc = num
+      captured = true
+    } else if (w.kind === LEARN_KIND.PRESET_PC && isPc && w.idx < 12) {
+      next.presetPc[w.idx] = num
+      captured = true
+    } else if (w.kind === LEARN_KIND.DIRECT && w.idx < 12 && w.slot >= 0 && w.slot <= 11) {
+      next.direct[w.idx] = { used: true, slot: w.slot, mapped: true, isPc, num }
+      captured = true
+    }
+    if (captured) {
+      st.set({ learnWait: null })
+      log(`Middleman captured ${isPc ? 'PC' : 'CC'} ${num}`)
+      void saveMidiLearn(next)
+    }
+    return
+  }
+  void forwardChannelMidiToResona(isCc ? [bytes[0], bytes[1] & 0x7F, bytes[2] & 0x7F] : [bytes[0], bytes[1] & 0x7F])
+}
+
+let ctrlMidiIn: any = null
+let ctrlBleDevice: any = null
+let ctrlBleChar: any = null
+let ctrlBleDiscHandler: any = null
+let ctrlBleValHandler: any = null
+
+function parseBleMidiChannelMessages(pkt: Uint8Array) {
+  if (pkt.length < 3 || (pkt[0] & 0x80) === 0) return
+  let i = 1
+  let running = 0
+  while (i < pkt.length) {
+    if ((pkt[i] & 0x80) !== 0) {
+      i++ /* timestamp byte */
+      if (i >= pkt.length) break
+      if ((pkt[i] & 0x80) !== 0) {
+        running = pkt[i++]
+      }
+    }
+    if (running === 0xF0) break /* ignore SysEx from controller */
+    const st = running & 0xF0
+    if (st === 0xC0 || st === 0xD0) {
+      if (i < pkt.length && pkt[i] < 128) handleMiddlemanMidi([running, pkt[i++]])
+      else break
+    } else if (st === 0x80 || st === 0x90 || st === 0xA0 || st === 0xB0 || st === 0xE0) {
+      if (i + 1 < pkt.length && pkt[i] < 128 && pkt[i + 1] < 128) {
+        const d1 = pkt[i++], d2 = pkt[i++]
+        handleMiddlemanMidi([running, d1, d2])
+      } else break
+    } else {
+      i++
+    }
+  }
+}
+
+export async function disconnectCtrl() {
+  if (ctrlMidiIn) { ctrlMidiIn.onmidimessage = null; ctrlMidiIn = null }
+  if (ctrlBleDevice && ctrlBleDiscHandler) ctrlBleDevice.removeEventListener('gattserverdisconnected', ctrlBleDiscHandler)
+  if (ctrlBleChar && ctrlBleValHandler) ctrlBleChar.removeEventListener?.('characteristicvaluechanged', ctrlBleValHandler)
+  try { ctrlBleDevice?.gatt?.disconnect() } catch {}
+  ctrlBleDevice = null; ctrlBleChar = null; ctrlBleDiscHandler = null; ctrlBleValHandler = null
+  const st = useStore.getState()
+  if (st.learnWait?.route === 'middleman') st.set({ learnWait: null })
+  st.set({ ctrlStatus: 'Disconnected', ctrlConn: false })
+}
+
+export async function connectCtrlUsb() {
+  const nav: any = navigator
+  if (!nav.requestMIDIAccess) { log('Web MIDI unavailable'); return }
+  try {
+    await disconnectCtrl()
+    const access = await nav.requestMIDIAccess({ sysex: false })
+    const inputs = [...access.inputs.values()].filter((p: any) => p !== midiIn)
+    const chosen = inputs.find((p: any) => !/resona/i.test(p.name || '')) || inputs[0]
+    if (!chosen) { log('No external MIDI controller found'); return }
+    ctrlMidiIn = chosen
+    ctrlMidiIn.onmidimessage = (e: any) => { if (e.data) handleMiddlemanMidi([...e.data]) }
+    useStore.getState().set({ ctrlStatus: `USB: ${chosen.name || 'Controller'}`, ctrlConn: true })
+    log(`Controller USB: ${chosen.name || 'Controller'}`)
+  } catch (e: any) { log(`Controller USB error: ${e.message}`) }
+}
+
+export async function connectCtrlBle() {
+  const nav: any = navigator
+  if (!nav.bluetooth) { log('Bluetooth unavailable'); return }
+  try {
+    await disconnectCtrl()
+    const dev = await nav.bluetooth.requestDevice({ filters: [{ services: ['03b80e5a-ede8-4b33-a751-6ce34ec4c700'] }] })
+    ctrlBleDevice = dev
+    ctrlBleDiscHandler = () => {
+      ctrlBleChar = null
+      const st = useStore.getState()
+      if (st.learnWait?.route === 'middleman') st.set({ learnWait: null })
+      st.set({ ctrlStatus: 'Disconnected', ctrlConn: false })
+      log('Controller BLE disconnected.')
+    }
+    dev.addEventListener('gattserverdisconnected', ctrlBleDiscHandler)
+    const srv = await dev.gatt.connect()
+    const svc = await srv.getPrimaryService('03b80e5a-ede8-4b33-a751-6ce34ec4c700')
+    const chr = await svc.getCharacteristic('7772e5db-3868-4112-a1a9-f2669d106bf3')
+    ctrlBleValHandler = (e: any) => parseBleMidiChannelMessages(new Uint8Array(e.target.value.buffer))
+    chr.addEventListener('characteristicvaluechanged', ctrlBleValHandler)
+    await chr.startNotifications()
+    ctrlBleChar = chr
+    useStore.getState().set({ ctrlStatus: `BLE: ${dev.name || 'Controller'}`, ctrlConn: true })
+    log(`Controller BLE: ${dev.name || 'Controller'}`)
+  } catch (e: any) { log(`Controller BLE error: ${e.message}`) }
+}

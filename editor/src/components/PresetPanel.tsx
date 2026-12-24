@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { CMD, DEFAULT_LIM, Limiter, MACHINES, clamp, defaultCtrls, factory, fmt, validName } from '../protocol'
+import { CMD, DEFAULT_LIM, Limiter, MACHINES, clamp, defaultCtrls, defaultMidiLearn, factory, fmt, parseLearnBackup, serializeLearnBackup, validName } from '../protocol'
 import { askConfirm, log, showNotice, useStore } from '../store'
-import { connectBle, connectUsb, connected, disconnect, readAll, selectDevice, sendCmd, sendLimiter, writePreset } from '../transport'
+import { connectBle, connectUsb, connected, disconnect, readAll, saveMidiLearn, selectDevice, sendCmd, sendLimiter, writePreset } from '../transport'
 import { Knob } from './Knob'
 
 export function PresetPanel() {
@@ -105,15 +105,16 @@ export function PresetPanel() {
   const exp = () => {
     const lines = [
       'WIDESKY_BACKUP_BEGIN',
-      'version=2',
+      'version=3',
       'count=12',
       ...st.presets.map((p, i) => `preset=${i + 1}|used=${p.used ? 1 : 0}|name=${p.name}|lim=${p.lim.on ? 1 : 0},${p.lim.ceil},${p.lim.knee}|core=${p.core.map(fmt).join(',')}|ctrls=${p.ctrls.map(fmt).join(',')}`),
+      serializeLearnBackup(st.midiLearn),
       'WIDESKY_BACKUP_END',
     ]
     const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = 'widesky-backup-v2.txt'
+    a.download = 'widesky-backup-v3.txt'
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     log('Export complete')
@@ -123,7 +124,7 @@ export function PresetPanel() {
     if (lines[0] !== 'WIDESKY_BACKUP_BEGIN' || lines.at(-1) !== 'WIDESKY_BACKUP_END') { showNotice('Backup rejected'); return }
     const ver = Number(lines.find((l) => l.startsWith('version='))?.split('=')[1])
     const cnt = Number(lines.find((l) => l.startsWith('count='))?.split('=')[1])
-    if (!Number.isInteger(ver) || ver > 2 || (ver >= 1 && cnt !== 12)) { showNotice('Backup rejected'); return }
+    if (!Number.isInteger(ver) || ver < 1 || ver > 3 || cnt !== 12) { showNotice('Backup rejected'); return }
     let fill = 12, drop = 0, clampCount = 0, replace = 0
     const parsed = Array.from({ length: 12 }, (_, i) => factory(i))
     for (const l of lines.filter((x) => x.startsWith('preset='))) {
@@ -138,7 +139,7 @@ export function PresetPanel() {
         if (ver < 2) { core = [...factory(slot).core]; clampCount++ }
         else { showNotice('Backup rejected'); return }
       }
-      if (ver >= 1 && (ctrls.length !== 60 || ctrls.some((v: number) => !Number.isFinite(v)))) { showNotice('Backup rejected'); return }
+      if (ctrls.length !== 60 || ctrls.some((v: number) => !Number.isFinite(v))) { showNotice('Backup rejected'); return }
       const m = clamp(Math.round(core[0]), 0, 11); if (m !== core[0]) clampCount++; core[0] = m
       const ms = MACHINES[m]
       if (core[1] < ms.min || core[1] > ms.max) { if (ver < 2) { core[1] = clamp(core[1], ms.min, ms.max); clampCount++ } else { showNotice('Backup rejected'); return } }
@@ -162,7 +163,18 @@ export function PresetPanel() {
       parsed[slot] = { used: kv.used === '1' ? 1 : 0, name: kv.name, lim, core, ctrls: c }
       fill--; replace++
     }
-    if (ver < 2 && !(await askConfirm(`Converted v${ver} to v2: fill=${fill}, drop=${drop}, clamp=${clampCount}, replace=${replace}`))) return
+    const learnLine = lines.find((l) => l.startsWith('learn='))
+    let parsedLearn = defaultMidiLearn()
+    if (ver === 3) {
+      if (learnLine) {
+        const dec = parseLearnBackup(learnLine)
+        if (!dec) { showNotice('Backup rejected'); return }
+        parsedLearn = dec
+      }
+    } else {
+      fill += 1
+      if (!(await askConfirm(`Converted v${ver} to v3: fill=${fill}, drop=${drop}, clamp=${clampCount}, replace=${replace}`))) return
+    }
     if (connected()) {
       for (let i = 0; i < 12; i++) {
         let ok = false
@@ -173,10 +185,14 @@ export function PresetPanel() {
           return
         }
       }
-      st.set({ presets: parsed })
+      if (ver === 3 && learnLine) {
+        const lok = await saveMidiLearn(parsedLearn)
+        if (!lok) { log('MIDI Learn restore failed'); return }
+      }
+      st.set({ presets: parsed, ...(ver === 3 ? { midiLearn: parsedLearn } : {}) })
       log('Restore complete')
     } else {
-      st.set({ presets: parsed })
+      st.set({ presets: parsed, ...(ver === 3 ? { midiLearn: parsedLearn } : {}) })
       log('Backup validated')
     }
   }
@@ -235,6 +251,7 @@ export function PresetPanel() {
         <option value={0}>All</option>
         {Array.from({ length: 16 }, (_, i) => <option key={i + 1} value={i + 1}>Channel {i + 1}</option>)}
       </select>
+      <button className={st.learnWait ? 'on' : ''} onClick={() => st.set({ midiLearnOpen: true })}>MIDI Learn</button>
 
       <div className="panelTitle">Backup and Restore</div>
       <div className="presetActions">

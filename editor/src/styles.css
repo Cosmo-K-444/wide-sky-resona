@@ -229,6 +229,92 @@ button:disabled {
   gap: 8px;
 }
 
+/* MIDI Learn Panel — matches WideSky navy/cyan/MPC theme, ZERO green panel */
+.learnModal {
+  width: min(680px, 100%);
+  max-height: min(88svh, 760px);
+  background: #111827;
+  color: #ebeff6;
+  border: 1px solid #32a7ff;
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.learnHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.learnTitle {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+}
+.learnHeadBtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.learnCtrlBar {
+  display: grid;
+  gap: 8px;
+  background: #0f172a;
+  border: 1px solid #263142;
+  border-radius: 8px;
+  padding: 10px;
+}
+.learnCtrlBtns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.learnRouteRow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: center; }
+.learnRouteRow select, .learnRow select {
+  width: 100%;
+  min-width: 0;
+  background: #020617;
+  color: #f1f5f9;
+  border: 2px solid #334155;
+  border-radius: 6px;
+  padding: 7px 8px;
+  font-weight: 700;
+  font-size: 12px;
+}
+.learnBadge { padding: 7px 8px; font-size: 11px; }
+.learnTabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.learnList {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 2px;
+}
+.learnRow {
+  display: grid;
+  grid-template-columns: minmax(110px, 1.3fr) 68px minmax(100px, 1fr) 74px 66px;
+  gap: 6px;
+  align-items: center;
+  background: #0b1019;
+  border: 1px solid #263142;
+  border-radius: 7px;
+  padding: 7px 8px;
+}
+.learnRow.pcRow {
+  grid-template-columns: minmax(140px, 1.8fr) 72px 76px 68px;
+}
+.learnRow.waiting { border-color: #f07652; box-shadow: 0 0 8px rgba(240, 118, 82, 0.35); }
+.learnName { font-size: 12px; font-weight: 800; color: #e2e8f0; }
+.learnVal { font: 700 12px ui-monospace, Consolas, monospace; color: #38bdf8; text-align: center; }
+.learnModeTag { font-size: 11px; font-weight: 800; color: #94a3b8; text-align: center; text-transform: uppercase; }
+@media (max-width: 640px) {
+  .learnModal { padding: 10px; }
+  .learnCtrlBtns { grid-template-columns: 1fr 1fr; }
+  .learnCtrlBtns button:last-child { grid-column: 1 / -1; }
+  .learnRouteRow { grid-template-columns: 1fr; }
+  .learnRow { grid-template-columns: 1fr auto; }
+  .learnRow.pcRow { grid-template-columns: 1fr auto; }
+}
+
 /* Round A / B / C Footswitches — BigSky photo spacing */
 .footRow {
   display: grid;
