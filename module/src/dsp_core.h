@@ -18,6 +18,7 @@ namespace widesky {
 /* ---- Buffer IDs & Sizes (PSRAM) ------------------------------------------- */
 static constexpr uint32_t kPreDelaySamples = 73728u; /* 1.536 s @ 48 kHz = 288 KB */
 static constexpr uint32_t kArenaSamples    = 81920u; /* 320 KB shared tank/delay arena */
+static constexpr uint32_t kReflBufLen      = 24576u; /* 512 ms @ 48 kHz inside s.arena (fixes 128 ms clamp, 0 B extra RAM) */
 static constexpr uint32_t kAuxSamples      = 16384u; /* 64 KB diffusers/ER/shimmer/rev */
 static constexpr uint32_t kHistSamples     = 16384u; /* 341.3 ms @ 48 kHz = 64 KB tail crossfade buffer (Item 5 Option A) */
 static constexpr uint32_t kHistMask        = kHistSamples - 1u;
@@ -245,8 +246,17 @@ struct DspState {
     /* Items 6 & 7: smooth 2-pole bell envelope (zero sawtooth cliff!) */
     float    bell_env1;
     float    bell_env2;
-    /* Item 4: block-rate cached LFO sine offsets */
+    /* Item 4: block-rate cached LFO sine offsets & hoisted per-machine coeffs */
     float    lfo_cos_blk[8];
+    float    shimmer_target_ratio;
+    float    shimmer_grain_smp;
+    float    shimmer_inv_grain;
+    float    mag_inv_heads;
+    float    mag_inv_drive;
+    uint32_t nonlin_win;
+    float    nonlin_inv_win;
+    float    nonlin_gc_rel;
+    float    nonlin_sw_atk;
 
     /* Smoothers (Guard 6) */
     float c_cont;      /* 20 ms one-pole coeff */
@@ -350,7 +360,7 @@ static inline uint32_t dsp_active_arena_len(uint32_t m)
         case WS_M_CLOUD:       return 8u * kCloudStride; /* 77824 */
         case WS_M_MAGNETO:     return 73728u;         /* 1.536 s tape line */
         case WS_M_NONLINEAR:   return 4u * 2048u;     /* 8192 */
-        case WS_M_REFLECTIONS: return 0u;             /* aux ER/diff only */
+        case WS_M_REFLECTIONS: return kReflBufLen;    /* 512 ms @ 48 kHz inside s.arena */
         default:               return kArenaSamples;
     }
 }
@@ -478,15 +488,33 @@ static inline void dsp_update_coeffs(DspState &s)
         case WS_M_CHORALE:
             for (int i = 0; i < 6; ++i) s.fb_gain[i] = ws_calc_fb((float)kChoraleLen[i], decay, s.sample_rate);
             break;
-        case WS_M_SHIMMER:
+        case WS_M_SHIMMER: {
             for (int i = 0; i < 6; ++i) s.fb_gain[i] = ws_calc_fb((float)kShimmerLen[i], decay, s.sample_rate);
+            float target_semi = ws_clamp_shimmer_pitch(s.ctrl[0], nullptr);
+            s.shimmer_target_ratio = resona_exp2f(target_semi / 12.0f);
             break;
-        case WS_M_MAGNETO:
+        }
+        case WS_M_MAGNETO: {
             s.fb_gain[0] = ws_clampf(s.ctrl[1] * 0.01f * 0.92f, 0.0f, WS_FB_MAX_NORMAL);
+            int heads = (int)(ws_clampf(s.ctrl[2], 2.0f, 4.0f) + 0.5f);
+            s.mag_inv_heads = 1.0f / (float)heads;
+            float drive = 1.0f + s.ctrl[3] * 0.025f;
+            s.mag_inv_drive = 1.0f / (0.65f + 0.35f * drive);
             break;
-        case WS_M_NONLINEAR:
+        }
+        case WS_M_NONLINEAR: {
             for (int i = 0; i < 4; ++i) s.fb_gain[i] = ws_calc_fb((float)kNonlinLen[i], decay, s.sample_rate);
+            float shape_ms = ws_clampf(s.ctrl[1], 50.0f, 2000.0f);
+            uint32_t win = (uint32_t)(shape_ms * 0.001f * s.sample_rate);
+            if (win > kNonlinRevLen - 64u) win = kNonlinRevLen - 64u;
+            if (win < 256u) win = 256u;
+            s.nonlin_win     = win;
+            s.nonlin_inv_win = 1.0f / (float)win;
+            s.nonlin_gc_rel  = 1.0f / (shape_ms * 0.00025f * s.sample_rate + 1.0f);
+            s.nonlin_sw_atk  = 4.0f / (shape_ms * 0.001f * s.sample_rate + 1.0f);
+            if (s.rev_count >= win) s.rev_count = 0u;
             break;
+        }
         case WS_M_REFLECTIONS:
         default:
             s.fb_gain[0] = 0.0f;
@@ -532,6 +560,15 @@ static inline void dsp_init(DspState &s, float sr, float *pd, float *arena, floa
     s.bell_env1 = 0.0f;
     s.bell_env2 = 0.0f;
     for (int i = 0; i < 8; ++i) s.lfo_cos_blk[i] = 0.0f;
+    s.shimmer_target_ratio = 2.0f;
+    s.shimmer_grain_smp = ws_clampf(0.040f * s.sample_rate, 256.0f, (float)(kShimmerBufLen - 64u));
+    s.shimmer_inv_grain = 1.0f / s.shimmer_grain_smp;
+    s.mag_inv_heads = 1.0f / 3.0f;
+    s.mag_inv_drive = 1.0f / (0.65f + 0.35f * 2.0f);
+    s.nonlin_win = 4032u;
+    s.nonlin_inv_win = 1.0f / 4032.0f;
+    s.nonlin_gc_rel = 1.0f / (400.0f * 0.00025f * s.sample_rate + 1.0f);
+    s.nonlin_sw_atk = 4.0f / (400.0f * 0.001f * s.sample_rate + 1.0f);
     s.hold_releasing = 0u;
     s.tank_silent = 1u;
     s.use_trim_override = 0;
@@ -912,9 +949,9 @@ static inline float proc_plate(DspState &s, float x_in)
     float *ap0 = s.aux + kOffExtra;
     float *ap1 = s.aux + kOffExtra + 800u;
 
-    float o0 = ws_read_frac(d0, 2600u, (float)s.line_idx[0] - (float)kPlateDel[0] * sz + mod_smp * fast_sin_norm(s.lfo_phase));
+    float o0 = ws_read_frac(d0, 2600u, (float)s.line_idx[0] - (float)kPlateDel[0] * sz + mod_smp * s.lfo_cos_blk[0]);
     float o1 = ws_read_frac(d1, 2600u, (float)s.line_idx[1] - (float)kPlateDel[1] * sz);
-    float o2 = ws_read_frac(d2, 2600u, (float)s.line_idx[2] - (float)kPlateDel[2] * sz + mod_smp * fast_sin_norm(s.lfo_phase + 0.5f));
+    float o2 = ws_read_frac(d2, 2600u, (float)s.line_idx[2] - (float)kPlateDel[2] * sz + mod_smp * s.lfo_cos_blk[4]);
     float o3 = ws_read_frac(d3, 2600u, (float)s.line_idx[3] - (float)kPlateDel[3] * sz);
 
     /* Item 14: Stable cross-fed mono plate with DC blocker, soft loop guard, and damped copies */
@@ -977,8 +1014,8 @@ static inline float proc_spring(DspState &s, float x_in)
     float *t0 = s.arena;
     float *t1 = s.arena + 2400u;
 
-    float y0 = ws_read_frac(t0, 2400u, (float)s.line_idx[0] - (float)kSpringTank[0] * len_sc + flut_smp * fast_sin_norm(s.lfo_phase));
-    float y1 = ws_read_frac(t1, 2400u, (float)s.line_idx[1] - (float)kSpringTank[1] * len_sc + flut_smp * fast_sin_norm(s.lfo_phase + 0.37f));
+    float y0 = ws_read_frac(t0, 2400u, (float)s.line_idx[0] - (float)kSpringTank[0] * len_sc + flut_smp * s.lfo_cos_blk[0]);
+    float y1 = ws_read_frac(t1, 2400u, (float)s.line_idx[1] - (float)kSpringTank[1] * len_sc + flut_smp * s.lfo_cos_blk[3]);
 
     float d0 = damp_lp(s.lp[0], y0, ws_clampf(s.s_damp * 1.15f, WS_DAMP_MIN, WS_DAMP_MAX));
     float d1 = damp_lp(s.lp[1], y1, ws_clampf(s.s_damp * 1.15f, WS_DAMP_MIN, WS_DAMP_MAX));
@@ -1153,21 +1190,20 @@ static inline float proc_chorale(DspState &s, float x_in)
 
 static inline float proc_shimmer(DspState &s, float x_in)
 {
-    /* Pitch-shifted feedback FDN (§8.10 brightest spectral centroid!) */
-    float target_semi = ws_clamp_shimmer_pitch(s.ctrl[0], nullptr);
-    float target_ratio = resona_exp2f(target_semi / 12.0f);
-    s.s_pitch_ratio += (target_ratio - s.s_pitch_ratio) * s.c_choice; /* 8 ms click smooth! */
+    /* Pitch-shifted feedback FDN (§8.10 brightest spectral centroid!)
+     * Part A-1: hoisted resona_exp2f to dsp_update_coeffs; grain_smp derived from sample_rate. */
+    s.s_pitch_ratio += (s.shimmer_target_ratio - s.s_pitch_ratio) * s.c_choice; /* 8 ms click smooth! */
 
     /* Dual-grain Hann-windowed pitch shifter inside aux[kOffSpec..] */
     float *sb = s.aux + kOffSpec;
     float sh_amt = s.ctrl[1] * 0.01f;
     float sh_fb  = s.ctrl[2] * 0.01f;
-    float grain_smp = 1920.0f; /* 40 ms grain */
+    float grain_smp = s.shimmer_grain_smp;
 
-    float step = (1.0f - s.s_pitch_ratio) / grain_smp;
+    float step = (1.0f - s.s_pitch_ratio) * s.shimmer_inv_grain;
     s.sh_phase += step;
-    while (s.sh_phase >= 1.0f) s.sh_phase -= 1.0f;
-    while (s.sh_phase < 0.0f) s.sh_phase += 1.0f;
+    s.sh_phase -= (float)(int)s.sh_phase;
+    if (s.sh_phase < 0.0f) s.sh_phase += 1.0f;
     float ph2 = s.sh_phase + 0.5f;
     if (ph2 >= 1.0f) ph2 -= 1.0f;
     /* Smooth triangular window (Hann-like, zero libm) */
@@ -1195,16 +1231,16 @@ static inline float proc_magneto(DspState &s, float x_in)
     float spacing = 0.35f + 0.65f * (s.ctrl[0] * 0.01f);
     int heads = (int)(ws_clampf(s.ctrl[2], 2.0f, 4.0f) + 0.5f);
     float wow_ms = (s.ctrl[4] * 0.008f) + kWsMachines[WS_M_MAGNETO].mod_depth_ms * (s.s_mod * 0.01f);
-    float wow_smp = wow_ms * 0.001f * s.sample_rate * fast_sin_norm(s.lfo_phase);
+    float wow_smp = wow_ms * 0.001f * s.sample_rate * s.lfo_cos_blk[0];
 
     float sum = 0.0f;
     float norm = 0.0f;
+    float base_delay = max_ms * spacing * 0.001f * s.sample_rate * s.mag_inv_heads;
     for (int h = 0; h < 4; ++h) {
         float tg = (h < heads) ? 1.0f : 0.0f;
         s.s_head_gains[h] += (tg - s.s_head_gains[h]) * s.c_choice; /* 8 ms smooth */
         if (s.s_head_gains[h] > 0.001f) {
-            float frac = (float)(h + 1) / (float)heads;
-            float delay_smp = max_ms * spacing * frac * 0.001f * s.sample_rate + wow_smp;
+            float delay_smp = base_delay * (float)(h + 1) + wow_smp;
             if (delay_smp < 24.0f) delay_smp = 24.0f;
             if (delay_smp > (float)(kTapeLen - 64u)) delay_smp = (float)(kTapeLen - 64u);
             sum += s.s_head_gains[h] * ws_read_frac(s.arena, kTapeLen, (float)s.line_idx[0] - delay_smp);
@@ -1216,7 +1252,7 @@ static inline float proc_magneto(DspState &s, float x_in)
     /* Strong darkening tape head LP + soft saturation */
     float damped = damp_lp(s.lp[0], sum, ws_clampf(s.s_damp * 1.15f, WS_DAMP_MIN, WS_DAMP_MAX));
     float drive = 1.0f + s.ctrl[3] * 0.025f;
-    float sat = fast_tanh_approx(damped * drive) / (0.65f + 0.35f * drive);
+    float sat = fast_tanh_approx(damped * drive) * s.mag_inv_drive;
 
     float hold = s.s_freeze > s.s_infinite ? s.s_freeze : s.s_infinite;
     if (s.hold_releasing) hold *= s.hold_fade;
@@ -1239,7 +1275,7 @@ static inline float proc_nonlinear(DspState &s, float x_in)
     static constexpr uint32_t kStride = 2048u;
     float v[4];
     for (int i = 0; i < 4; ++i) {
-        float rd = (float)kNonlinLen[i] + mod_smp * fast_sin_norm(s.lfo_phase + i * 0.25f);
+        float rd = (float)kNonlinLen[i] + mod_smp * s.lfo_cos_blk[i * 2];
         v[i] = ws_read_frac(s.arena + i * kStride, kStride, (float)s.line_idx[i] - rd);
         v[i] = damp_lp(s.lp[i], v[i], s.s_damp * 0.85f) * line_fb(s, i);
     }
@@ -1261,26 +1297,26 @@ static inline float proc_nonlinear(DspState &s, float x_in)
     s.env = ax > s.env ? ax : (s.env * 0.9992f);
     float thresh = 0.002f + 0.08f * (s.ctrl[4] * 0.01f);
     float gate_t = (s.env > thresh) ? 1.0f : 0.0f;
-    float shape_ms = ws_clampf(s.ctrl[1], 50.0f, 2000.0f);
-    float gc = gate_t > s.gate_gain ? 0.01f : (1.0f / (shape_ms * 0.00025f * s.sample_rate + 1.0f));
+    float gc = gate_t > s.gate_gain ? 0.01f : s.nonlin_gc_rel;
     s.gate_gain += (gate_t - s.gate_gain) * gc;
     float y_gated = wash * s.gate_gain;
 
-    /* Reverse grain buffer */
+    /* Reverse grain buffer (Part A-1: hoisted win/inv_win, counter wrap eliminates % win) */
     float *rb = s.aux + kOffSpec;
     rb[s.spec_write] = flush_denorm(wash);
-    uint32_t win = (uint32_t)(shape_ms * 0.001f * s.sample_rate);
-    if (win > kNonlinRevLen - 64u) win = kNonlinRevLen - 64u;
-    if (win < 256u) win = 256u;
-    float rpos = (float)s.spec_write - (float)(win - (s.rev_count % win));
+    uint32_t win = s.nonlin_win;
+    uint32_t rcnt = s.rev_count;
+    if (rcnt >= win) rcnt = 0u;
+    float rpos = (float)s.spec_write - (float)(win - rcnt);
     float y_rev = ws_read_frac(rb, kNonlinRevLen, rpos);
-    float ph = (float)(s.rev_count % win) / (float)win;
+    float ph = (float)rcnt * s.nonlin_inv_win;
     y_rev *= ph < 0.1f ? (ph * 10.0f) : (ph > 0.9f ? ((1.0f - ph) * 10.0f) : 1.0f);
     if (++s.spec_write >= kNonlinRevLen) s.spec_write = 0u;
-    s.rev_count++;
+    if (++rcnt >= win) rcnt = 0u;
+    s.rev_count = rcnt;
 
     /* Swell */
-    s.swell_gain += ((s.env > 0.005f ? 1.0f : 0.0f) - s.swell_gain) * (1.0f / (shape_ms * 0.001f * s.sample_rate + 1.0f)) * 4.0f;
+    s.swell_gain += ((s.env > 0.005f ? 1.0f : 0.0f) - s.swell_gain) * s.nonlin_sw_atk;
     float y_swell = wash * s.swell_gain;
 
     return y_gated * s.s_shape_mix[0] + y_rev * s.s_shape_mix[1] + y_swell * s.s_shape_mix[2] +
@@ -1289,9 +1325,10 @@ static inline float proc_nonlinear(DspState &s, float x_in)
 
 static inline float proc_reflections(DspState &s, float x_in)
 {
-    /* 16-tap discrete wall cluster, NO reverb tank, FIXED mod (MOD knob dimmed!) */
-    float *er = s.aux + kOffEr;
-    er[s.er_write] = x_in;
+    /* 16-tap discrete wall cluster inside s.arena (kReflBufLen = 24,576 = 512 ms @ 48 kHz,
+     * fixing the 128 ms aux kErBufLen clamp with 0 B extra RAM), FIXED mod (MOD knob dimmed!) */
+    float *er = s.arena;
+    er[s.line_idx[0]] = x_in;
 
     float decay_ms = ws_clampf(s.params[WS_P_DECAY], 133.0f, 400.0f);
     float dist_ms  = 2.0f + 45.0f * (s.ctrl[1] * 0.01f);
@@ -1302,10 +1339,10 @@ static inline float proc_reflections(DspState &s, float x_in)
     float sum = 0.0f;
     for (int i = 0; i < 16; ++i) {
         float rd = dist_smp + kReflFrac[i] * spr_smp;
-        if (rd > (float)(kErBufLen - 4u)) rd = (float)(kErBufLen - 4u);
-        sum += kReflGain[i] * ws_read_frac(er, kErBufLen, (float)s.er_write - rd);
+        if (rd > (float)(kReflBufLen - 4u)) rd = (float)(kReflBufLen - 4u);
+        sum += kReflGain[i] * ws_read_frac(er, kReflBufLen, (float)s.line_idx[0] - rd);
     }
-    if (++s.er_write >= kErBufLen) s.er_write = 0u;
+    if (++s.line_idx[0] >= kReflBufLen) s.line_idx[0] = 0u;
 
     float damp = ws_clampf(s.s_damp * 0.50f + s.ctrl[3] * 0.0045f, WS_DAMP_MIN, WS_DAMP_MAX);
     float out = damp_lp(s.er_lp, sum * 0.30f, damp);
